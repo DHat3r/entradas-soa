@@ -240,18 +240,18 @@ sequenceDiagram
 
 - **Sin *outbox*.** Si un servicio cae justo después de publicar y antes del commit, el evento ya salió pero el estado no cambió. Al procesar un mensaje entrante se recupera solo. En `pagar` no: la reserva sigue pendiente y el cupo se libera al vencer.
 - **Sin cola de mensajes fallidos.** Al décimo intento, un evento se descarta y solo queda en el log. La reparación recupera el pago, la emisión y la liberación de cupos, pero el correo no se reenvía: el cliente ve sus entradas en "Mis entradas".
-- **Sin límite de reservas por cliente.** Alguien podría apartar cupos una y otra vez sin pagar; cada reserva se limita a 6 entradas y vence en 10 minutos.
+- **Tope de reservas por cliente, no de entradas por evento.** Cada cliente puede tener 3 reservas sin pagar, de hasta 6 entradas y 10 minutos de vigencia. Con varias cuentas se podría saltar.
 - **Límite de intentos de login y registro en memoria.** Vale por instancia del gateway y se reinicia con ella.
 - **El registro revela qué correos existen.** Responde 409 si el correo ya está.
 - **Pago simulado.** No hay pasarela real ni reembolsos.
-- **Validación sin separar por evento.** Un validador puede validar entradas de cualquier evento, y un organizador también las de eventos ajenos. El código del QR garantiza que la entrada es auténtica, no que sea de ese evento.
+- **El validador no está asignado a un evento.** Un organizador solo valida entradas de sus eventos, pero el validador de puerta valida las de cualquiera. El código del QR garantiza que la entrada es auténtica, no que sea de ese evento.
 
 ## Qué mejoraría con más tiempo
 
 - *Outbox* para publicar eventos sin perderlos si el servicio cae.
 - Cola de mensajes fallidos, para no perder los que agotan sus reintentos.
 - Una base de datos por servicio.
-- Límite de reservas por cliente.
+- Asignar cada validador a sus eventos.
 - Escáner de QR con cámara en la puerta.
 - Datos de demo al arrancar, para no empezar con la base vacía.
 - Despliegue público.

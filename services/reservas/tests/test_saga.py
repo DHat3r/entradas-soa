@@ -18,6 +18,7 @@ CUPOS = {
     "evento_nombre": "Concierto",
     "sector_nombre": "General",
     "precio_clp": 15000,
+    "organizador_id": str(uuid.uuid4()),
 }
 
 
@@ -414,3 +415,45 @@ async def test_cancelar_por_falta_de_cupos_no_deja_nada_por_liberar(bus, sesione
         await sesion.commit()
 
     assert await reparar_reservas(bus, sesiones) == 0
+
+
+async def test_un_cliente_no_puede_acumular_reservas_sin_pagar(bus):
+    for _ in range(3):
+        await nueva_reserva(bus)
+
+    with pytest.raises(ErrorDeNegocio) as error:
+        await nueva_reserva(bus)
+
+    assert error.value.codigo == "conflicto"
+    # El tope es por cliente: otro puede seguir comprando.
+    assert (await nueva_reserva(bus, identidad=BETO))["estado"] == "PENDIENTE_PAGO"
+
+
+async def test_pedidos_simultaneos_no_superan_el_tope(bus):
+    resultados = await asyncio.gather(
+        *(nueva_reserva(bus) for _ in range(12)), return_exceptions=True
+    )
+
+    creadas = [r for r in resultados if isinstance(r, dict)]
+    rechazos = [r for r in resultados if isinstance(r, ErrorDeNegocio)]
+    assert (len(creadas), len(rechazos)) == (3, 9)
+
+
+async def test_una_reserva_vencida_o_pagada_no_cuenta_para_el_tope(bus, sesiones):
+    primera, segunda, _ = [await nueva_reserva(bus) for _ in range(3)]
+    await vencer_plazo(sesiones, primera["id"])
+    await bus.llamar("pagar", {"reserva_id": segunda["id"], "resultado_simulado": "aprobar"}, ANA)
+    await bus.entregar("pago.aprobado", {"reserva_id": segunda["id"]})
+
+    for _ in range(2):
+        assert (await nueva_reserva(bus))["estado"] == "PENDIENTE_PAGO"
+
+
+async def test_la_confirmacion_lleva_el_organizador_del_evento(bus):
+    reserva = await pagando(bus)
+
+    await bus.entregar("pago.aprobado", {"reserva_id": reserva["id"]})
+
+    tipo, datos = bus.publicados[-1]
+    assert tipo == "reserva.confirmada"
+    assert datos["organizador_id"] == CUPOS["organizador_id"]

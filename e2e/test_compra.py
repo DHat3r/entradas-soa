@@ -153,20 +153,40 @@ def test_pago_rechazado_libera_el_cupo_y_no_emite_entradas(organizador, comprado
     assert entradas_de(comprador, evento) == []
 
 
-def test_compras_simultaneas_no_sobrevenden(organizador, comprador):
+def crear_compradores(cantidad: int) -> list[httpx.Client]:
+    compradores = []
+    for _ in range(cantidad):
+        correo = f"e2e-{uuid.uuid4().hex[:8]}@correo.cl"
+        datos = {"nombre": "Prueba E2E", "correo": correo, "password": "Clave1234"}
+        assert registrar(datos).status_code == 201
+        compradores.append(ingresar(correo, "Clave1234"))
+    return compradores
+
+
+def test_compras_simultaneas_no_sobrevenden(organizador):
     evento = crear_evento(organizador, capacidad=10)
     sector_id = evento["sectores"][0]["id"]
 
+    # Cada cliente puede tener 3 reservas sin pagar: con 4 alcanza para agotar los 10 cupos.
+    compradores = crear_compradores(4)
+
     async def comprar_todos():
-        async with httpx.AsyncClient(
-            base_url=f"{WEB}/api", cookies=comprador.cookies, timeout=30
-        ) as cliente:
+        clientes = [
+            httpx.AsyncClient(base_url=f"{WEB}/api", cookies=c.cookies, timeout=30)
+            for c in compradores
+        ]
+        try:
             return await asyncio.gather(
                 *(
-                    cliente.post("/reservas", json={"sector_id": sector_id, "cantidad": 1})
-                    for _ in range(50)
+                    clientes[i % len(clientes)].post(
+                        "/reservas", json={"sector_id": sector_id, "cantidad": 1}
+                    )
+                    for i in range(50)
                 )
             )
+        finally:
+            for cliente in clientes:
+                await cliente.aclose()
 
     estados = [r.status_code for r in asyncio.run(comprar_todos())]
 

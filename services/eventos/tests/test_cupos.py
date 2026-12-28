@@ -63,6 +63,7 @@ async def test_apartar_descuenta_y_devuelve_el_precio_del_servidor(bus, sesiones
     respuesta = await bus.llamar("apartar_cupos", pedido(sector_id, 3))
 
     assert respuesta["precio_clp"] == 15000
+    assert respuesta["organizador_id"] == ORGANIZADOR["usuario_id"]
     assert respuesta["evento_nombre"] == "Concierto"
     assert await disponibles(sesiones, sector_id) == 7
 

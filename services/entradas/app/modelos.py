@@ -26,5 +26,7 @@ class Entrada(Base):
     evento_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
     evento_nombre: Mapped[str] = mapped_column(String(160))
     sector_nombre: Mapped[str] = mapped_column(String(80))
+    # Vacío en entradas emitidas antes de guardar este dato: solo las valida la puerta.
+    organizador_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     usada_en: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     emitida_en: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
