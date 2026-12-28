@@ -95,7 +95,7 @@ que todo consumidor debe ser idempotente.
 | reservas | `detalle` | cliente dueño | `reserva_id` | reserva |
 | reservas | `listar_mias` | cliente | | reservas |
 | entradas | `listar_mias` | cliente | | entradas con QR |
-| entradas | `validar` | organizador, validador | `codigo` | resultado y datos de la entrada |
+| entradas | `validar` | organizador (solo sus eventos), validador | `codigo` | resultado y datos de la entrada |
 
 ## Saga de compra
 
@@ -171,7 +171,7 @@ reenvía el correo y `eventos` no libera dos veces.
 | `pago.solicitado` | reservas | pagos | `reserva_id, monto_clp, resultado_simulado` |
 | `pago.aprobado` | pagos | reservas | `reserva_id, pago_id` |
 | `pago.rechazado` | pagos | reservas | `reserva_id, pago_id` |
-| `reserva.confirmada` | reservas | entradas | `reserva_id, cliente_id, cliente_correo, evento_id, evento_nombre, sector_nombre, cantidad` |
+| `reserva.confirmada` | reservas | entradas | `reserva_id, cliente_id, cliente_correo, evento_id, evento_nombre, sector_nombre, cantidad, organizador_id` |
 | `reserva.cancelada` | reservas | eventos | `reserva_id, sector_id, motivo` (`rechazada`, `vencida`, `error`, `reintento`) |
 | `cupos.liberados` | eventos | reservas | `reserva_id` |
 | `entradas.emitidas` | entradas | notificaciones, reservas | `reserva_id, cliente_correo, evento_nombre, sector_nombre, entradas[{id, codigo}]` |
@@ -233,4 +233,4 @@ origen porque nginx hace de proxy de `/api`.
 - **El registro revela qué correos existen.** Responde 409 si el correo ya está; el login sí responde
   igual en ambos casos.
 - **Pago simulado.** No hay pasarela real ni reembolsos.
-- **Validación sin separar por evento.** Un validador puede validar entradas de cualquier evento, y un organizador también las de eventos ajenos. El código del QR garantiza que la entrada es auténtica, no que sea de ese evento.
+- **El validador no está asignado a un evento.** Un organizador solo valida entradas de sus eventos, pero el validador de puerta valida las de cualquiera. El código del QR garantiza que la entrada es auténtica, no que sea de ese evento.

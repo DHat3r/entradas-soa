@@ -19,6 +19,7 @@ class ReservaConfirmada(BaseModel):
     evento_nombre: str
     sector_nombre: str
     cantidad: int = Field(ge=1, le=6)
+    organizador_id: uuid.UUID | None = None
 
 
 class PedidoDeValidacion(BaseModel):
@@ -51,6 +52,7 @@ def registrar_acciones(bus, sesiones: Sesiones, qr_secret: str) -> None:
                 "evento_id": reserva.evento_id,
                 "evento_nombre": reserva.evento_nombre,
                 "sector_nombre": reserva.sector_nombre,
+                "organizador_id": reserva.organizador_id,
             }
             for numero in range(1, reserva.cantidad + 1)
         ]
@@ -104,18 +106,23 @@ def registrar_acciones(bus, sesiones: Sesiones, qr_secret: str) -> None:
         entrada_id = leer_codigo(pedido.codigo.strip(), qr_secret)
         if entrada_id is None:
             return {"resultado": "invalida", "mensaje": "Código inválido"}
+        condiciones = [Entrada.id == entrada_id]
+        # Un organizador solo valida lo suyo. El validador de puerta valida cualquier evento.
+        if identidad["rol"] == "organizador":
+            condiciones.append(Entrada.organizador_id == uuid.UUID(identidad["usuario_id"]))
         async with sesiones() as sesion:
             # Atómico: si dos personas escanean el mismo QR a la vez, solo una puede ganar.
             usada = await sesion.scalar(
                 update(Entrada)
-                .where(Entrada.id == entrada_id, Entrada.usada_en.is_(None))
+                .where(*condiciones, Entrada.usada_en.is_(None))
                 .values(usada_en=datetime.now(UTC))
                 .returning(Entrada)
             )
             await sesion.commit()
             if usada:
                 return {"resultado": "valida", "mensaje": "Puede entrar", "entrada": _a_dict(usada)}
-            existente = await sesion.get(Entrada, entrada_id)
+            existente = await sesion.scalar(select(Entrada).where(*condiciones))
+        # Una entrada ajena responde igual que una inexistente: no revela nada de ella.
         if existente is None:
             raise ErrorDeNegocio("no_encontrado", "Entrada no encontrada")
         return {

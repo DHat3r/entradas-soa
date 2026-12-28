@@ -36,6 +36,7 @@ class Reserva(Base):
     evento_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     evento_nombre: Mapped[str | None] = mapped_column(String(160))
     sector_nombre: Mapped[str | None] = mapped_column(String(80))
+    organizador_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     monto_clp: Mapped[int | None] = mapped_column(Integer)
     # Lo necesario para reenviar un paso si su mensaje se pierde.
     resultado_simulado: Mapped[str | None] = mapped_column(String(10))

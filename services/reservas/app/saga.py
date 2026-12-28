@@ -19,7 +19,7 @@ from typing import Literal
 from basedatos import Sesiones
 from mensajeria import ErrorDeNegocio, SinRespuesta, exigir_rol
 from pydantic import BaseModel, Field
-from sqlalchemy import and_, or_, select, update
+from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modelos import Reserva
@@ -29,6 +29,7 @@ TIEMPO_PARA_APARTAR_SEGUNDOS = 3.0  # Menos que los 5 s que espera el gateway.
 INTERVALO_VENCIMIENTO_SEGUNDOS = 15
 LOTE_VENCIMIENTO = 100
 INTERVALO_REPARACION_SEGUNDOS = 30
+MAX_RESERVAS_SIN_PAGAR = 3
 MARGEN_REPARACION = timedelta(minutes=2)
 
 NO_SE_PUDO_APARTAR = "No pudimos apartar tus entradas, intenta de nuevo"
@@ -99,6 +100,8 @@ async def _publicar_confirmacion(bus, reserva: Reserva) -> None:
             "evento_nombre": reserva.evento_nombre,
             "sector_nombre": reserva.sector_nombre,
             "cantidad": reserva.cantidad,
+            # Vacío solo en reservas creadas antes de guardar este dato.
+            "organizador_id": str(reserva.organizador_id) if reserva.organizador_id else None,
         },
     )
 
@@ -194,6 +197,34 @@ async def tarea_de_vencimiento(bus, sesiones: Sesiones) -> None:
         await asyncio.sleep(INTERVALO_VENCIMIENTO_SEGUNDOS)
 
 
+async def _exigir_cupo_de_reservas(sesion: AsyncSession, cliente_id: uuid.UUID) -> None:
+    """Impide que un cliente acapare cupos reservando una y otra vez sin pagar."""
+    # Bloqueo por cliente hasta el commit: sin él, dos pedidos simultáneos contarían lo mismo
+    # y ambos pasarían. No hay una fila que bloquear, porque la que se cuenta aún no existe.
+    await sesion.execute(
+        select(func.pg_advisory_xact_lock(func.hashtextextended(str(cliente_id), 0)))
+    )
+    sin_pagar = await sesion.scalar(
+        select(func.count())
+        .select_from(Reserva)
+        .where(
+            Reserva.cliente_id == cliente_id,
+            or_(
+                Reserva.estado == "PAGANDO",
+                and_(
+                    Reserva.estado.in_(("CREADA", "PENDIENTE_PAGO")),
+                    Reserva.vence_en > datetime.now(UTC),
+                ),
+            ),
+        )
+    )
+    if sin_pagar >= MAX_RESERVAS_SIN_PAGAR:
+        raise ErrorDeNegocio(
+            "conflicto",
+            f"Tienes {MAX_RESERVAS_SIN_PAGAR} reservas sin pagar: paga una o espera a que venzan",
+        )
+
+
 def registrar_saga(bus, sesiones: Sesiones) -> None:
     @bus.accion("crear")
     async def crear(datos: dict, identidad) -> dict:
@@ -211,6 +242,7 @@ def registrar_saga(bus, sesiones: Sesiones) -> None:
             vence_en=datetime.now(UTC) + PLAZO_DE_PAGO,
         )
         async with sesiones() as sesion:
+            await _exigir_cupo_de_reservas(sesion, reserva.cliente_id)
             sesion.add(reserva)
             await sesion.commit()
 
@@ -254,6 +286,7 @@ def registrar_saga(bus, sesiones: Sesiones) -> None:
                 evento_id=uuid.UUID(cupos["evento_id"]),
                 evento_nombre=cupos["evento_nombre"],
                 sector_nombre=cupos["sector_nombre"],
+                organizador_id=uuid.UUID(cupos["organizador_id"]),
                 monto_clp=cupos["precio_clp"] * reserva.cantidad,
                 vence_en=datetime.now(UTC) + PLAZO_DE_PAGO,
             )

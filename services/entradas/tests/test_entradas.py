@@ -200,3 +200,34 @@ async def test_si_el_commit_falla_tras_publicar_la_reentrega_genera_los_mismos_c
     assert primero[1]["entradas"] == segundo[1]["entradas"]
     codigo = primero[1]["entradas"][0]["codigo"]
     assert (await bus.llamar("validar", {"codigo": codigo}, PUERTA))["resultado"] == "valida"
+
+
+def organizador(usuario_id: str) -> dict:
+    return {"usuario_id": usuario_id, "rol": "organizador", "correo": "org@entradas.dev"}
+
+
+async def emitir_de(bus, organizador_id: str | None) -> str:
+    evento = confirmada(cantidad=1) | {"organizador_id": organizador_id}
+    await bus.entregar("reserva.confirmada", evento)
+    return bus.publicados[-1][1]["entradas"][0]["codigo"]
+
+
+async def test_un_organizador_valida_las_entradas_de_sus_eventos(bus):
+    dueno = str(uuid.uuid4())
+    codigo = await emitir_de(bus, dueno)
+
+    resultado = await bus.llamar("validar", {"codigo": codigo}, organizador(dueno))
+
+    assert resultado["resultado"] == "valida"
+
+
+@pytest.mark.parametrize("dueno", [str(uuid.uuid4()), None])
+async def test_un_organizador_no_toca_entradas_de_eventos_ajenos(bus, dueno):
+    codigo = await emitir_de(bus, dueno)
+
+    with pytest.raises(ErrorDeNegocio) as error:
+        await bus.llamar("validar", {"codigo": codigo}, organizador(str(uuid.uuid4())))
+
+    assert error.value.codigo == "no_encontrado"
+    # La entrada sigue sin usar: en la puerta todavía puede entrar.
+    assert (await bus.llamar("validar", {"codigo": codigo}, PUERTA))["resultado"] == "valida"

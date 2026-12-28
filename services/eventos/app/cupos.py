@@ -45,6 +45,7 @@ def registrar_cupos(bus, sesiones: Sesiones) -> None:
                 "evento_nombre": evento.nombre,
                 "sector_nombre": sector.nombre,
                 "precio_clp": sector.precio_clp,
+                "organizador_id": str(evento.organizador_id),
             }
 
             # Si el apartado ya existe es un reintento: no se descuenta de nuevo.
