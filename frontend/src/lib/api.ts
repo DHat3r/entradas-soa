@@ -64,6 +64,22 @@ export interface ResultadoValidacion {
   entrada?: Omit<Entrada, "qr" | "codigo">;
 }
 
+export interface Validador {
+  id: string;
+  nombre: string;
+  correo: string;
+}
+
+/** Un evento que controla el validador, con cuánta gente ya entró. */
+export interface Puerta {
+  evento_id: string;
+  nombre: string;
+  lugar: string;
+  fecha: string;
+  emitidas: number;
+  ingresaron: number;
+}
+
 export class ErrorApi extends Error {
   constructor(
     readonly estado: number,
@@ -119,6 +135,14 @@ export const api = {
     pedir<Reserva>(`/reservas/${id}/pagar`, { datos: { resultado_simulado } }),
 
   misEntradas: () => pedir<Entrada[]>("/entradas"),
-  validarEntrada: (codigo: string) =>
-    pedir<ResultadoValidacion>("/entradas/validar", { datos: { codigo } }),
+  validarEntrada: (codigo: string, evento_id?: string) =>
+    pedir<ResultadoValidacion>("/entradas/validar", { datos: { codigo, evento_id } }),
+
+  misPuertas: () => pedir<Puerta[]>("/interno/puertas"),
+  validadores: (eventoId: string) =>
+    pedir<Validador[]>(`/interno/eventos/${eventoId}/validadores`),
+  asignarValidador: (eventoId: string, correo: string) =>
+    pedir<Validador>(`/interno/eventos/${eventoId}/validadores`, { datos: { correo } }),
+  quitarValidador: (eventoId: string, validadorId: string) =>
+    pedir<void>(`/interno/eventos/${eventoId}/validadores/${validadorId}`, { metodo: "DELETE" }),
 };

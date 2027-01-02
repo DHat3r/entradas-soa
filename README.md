@@ -37,22 +37,28 @@ La web sigue la preferencia del sistema operativo la primera vez, y después rec
 
 ### Sistema interno
 
-![Lista de eventos del organizador con cupos apartados o vendidos e ingresos potenciales](docs/capturas/interno-eventos.png)
-*Eventos: el organizador ve lo apartado o vendido por sector y los ingresos potenciales.*
+![Eventos del organizador como boletos con talón, con una barra de ocupación por sector y los ingresos potenciales en el talón](docs/capturas/interno-eventos.png)
+*Eventos: cada boleto muestra la ocupación por sector y, en el talón, lo apartado o vendido y los ingresos potenciales.*
+
+![Boleto de un evento con la sección de validadores abierta: la credencial de un validador y el formulario para asignar otro](docs/capturas/interno-validadores.png)
+*Validadores: el organizador asigna y quita a quienes controlan la puerta de cada evento.*
 
 ![Formulario para crear un evento con sus sectores](docs/capturas/interno-nuevo-evento.png)
 *Nuevo evento: se crea en borrador y se publica cuando está listo.*
 
-![Lista de eventos del sistema interno en modo claro](docs/capturas/interno-eventos-claro.png)
+![Los boletos de eventos del sistema interno en modo claro](docs/capturas/interno-eventos-claro.png)
 *El sistema interno también tiene modo claro.*
 
-![Control de la puerta aceptando una entrada válida](docs/capturas/puerta-valida.png)
+![El validador elige entre sus eventos, mostrados como boletos con un botón de opción](docs/capturas/puerta-elegir.png)
+*Puerta: el validador elige cuál de sus eventos está controlando.*
+
+![Puerta con el aforo de 5 de 12 adentro y un boleto verde con el talón separado: puede entrar](docs/capturas/puerta-valida.png)
 *Puerta: una entrada válida puede pasar.*
 
-![Control de la puerta rechazando una entrada ya usada](docs/capturas/puerta-usada.png)
+![Puerta rechazando una entrada ya usada con un boleto rojo entero: no pasa](docs/capturas/puerta-usada.png)
+*Puerta: un QR ya usado se rechaza e indica cuándo se usó.*
 
 > Capturas del diseño anterior (negro con verde esmeralda) en [docs/capturas/v1](docs/capturas/v1).
-*Puerta: un QR ya usado se rechaza e indica cuándo se usó.*
 
 ## Demo
 
@@ -69,8 +75,8 @@ No hay despliegue público. Se corre en local con Docker Compose, según la secc
 
 **Flujo del equipo interno (`/interno`)**
 
-- El organizador crea eventos con sectores, los publica y ve los cupos apartados o vendidos y los ingresos potenciales.
-- El validador valida entradas en la puerta leyendo o pegando el código del QR. Una entrada válida solo entra una vez.
+- El organizador crea eventos con sectores, los publica, ve los cupos apartados o vendidos y los ingresos potenciales, y asigna validadores a cada evento.
+- El validador elige uno de sus eventos, ve cuánta gente entró y valida entradas leyendo o pegando el código del QR. Solo puede validar entradas de los eventos que tiene asignados, y cada entrada entra una sola vez.
 
 ## Stack
 
@@ -105,7 +111,9 @@ Direcciones una vez levantado:
 
 Cuentas internas de demo: `organizador@entradas.dev` y `validador@entradas.dev`. La contraseña es la de `SEED_PASSWORD` en `.env.example` (`Demo1234!`).
 
-La base parte vacía. Para ver el flujo de compra, entra como organizador, crea un evento y publícalo.
+La base parte vacía. Para ver el flujo de compra, entra como organizador, crea un evento y publícalo. Para usar la puerta como validador, asígnalo antes al evento desde "Validadores en la puerta".
+
+Si actualizas una instalación que ya existía, asigna los validadores a sus eventos: parten sin ninguno y hasta entonces no pueden validar.
 
 > **Advertencia:** los valores de `.env.example` son solo para desarrollo. Fuera de tu equipo cambia `JWT_SECRET`, `QR_SECRET`, las contraseñas de PostgreSQL y RabbitMQ, y `SEED_PASSWORD`. En local `COOKIE_SECURE` va en `false` porque no hay HTTPS; si el sitio se sirve con HTTPS, déjalo en `true`.
 
@@ -170,17 +178,17 @@ Cantidad de tests por carpeta, contada con `python -m pytest --collect-only -q` 
 |---------|------:|
 | `libs/mensajeria` | 15 |
 | `libs/basedatos` | 6 |
-| `services/auth` | 12 |
-| `services/gateway` | 20 |
+| `services/auth` | 18 |
+| `services/gateway` | 24 |
 | `services/eventos` | 31 |
 | `services/reservas` | 34 |
 | `services/pagos` | 7 |
-| `services/entradas` | 21 |
+| `services/entradas` | 33 |
 | `services/notificaciones` | 7 |
-| **Subtotal Python** | **153** |
+| **Subtotal Python** | **175** |
 | `e2e` (necesita el stack) | 6 |
-| `frontend` (Vitest) | 35 |
-| **Total** | **194** |
+| `frontend` (Vitest) | 42 |
+| **Total** | **223** |
 
 ## Arquitectura
 
@@ -244,6 +252,7 @@ sequenceDiagram
 - **Gateway delgado y permisos en cada servicio:** el gateway valida el JWT y traduce HTTP a mensajes. Cada servicio vuelve a exigir el rol de la acción, así que no depende solo de la puerta.
 - **Cookie `httpOnly` y `SameSite=Strict`:** JavaScript no puede leer la sesión y el navegador no la envía desde otros sitios. La web y la API comparten origen gracias al proxy de nginx.
 - **QR firmado con HMAC:** un código inventado o alterado se rechaza sin consultar la base.
+- **Asignación de validadores en `entradas`:** el permiso se comprueba en el mismo `UPDATE` que marca la entrada, así que quitarlo surte efecto al instante aunque la sesión siga abierta. Nombre, lugar y fecha del evento se copian en la asignación para que la puerta no dependa de `eventos` ni de `auth`.
 - **Precio calculado por el servidor:** el cliente no envía montos. `reservas` usa el precio que devuelve `eventos`.
 - **Un esquema por servicio en una sola base:** simplifica el entorno local. Es un compromiso frente a una base por servicio: los servicios no comparten tablas, pero sí una misma instancia de PostgreSQL.
 
@@ -255,13 +264,14 @@ sequenceDiagram
 - **Límite de intentos de login y registro en memoria.** Vale por instancia del gateway y se reinicia con ella.
 - **El registro revela qué correos existen.** Responde 409 si el correo ya está.
 - **Pago simulado.** No hay pasarela real ni reembolsos.
-- **El validador no está asignado a un evento.** Un organizador solo valida entradas de sus eventos, pero el validador de puerta valida las de cualquiera. El código del QR garantiza que la entrada es auténtica, no que sea de ese evento.
+- **Las cuentas de validador solo se crean por seed.** El organizador asigna cuentas que ya existen, no crea nuevas.
+- **La asignación guarda una copia del nombre, lugar y fecha del evento.** Hoy un evento no se edita; si se pudiera, habría que actualizar la copia.
 
 ## Qué mejoraría con más tiempo
 
 - Alertas cuando llega un evento a fallidos.
 - Una base de datos por servicio.
-- Asignar cada validador a sus eventos.
+- Crear cuentas de validador desde el sistema interno.
 - Escáner de QR con cámara en la puerta.
 - Datos de demo al arrancar, para no empezar con la base vacía.
 - Despliegue público.

@@ -1,7 +1,7 @@
 import asyncio
 
 from basedatos import Sesiones
-from mensajeria import ErrorDeNegocio
+from mensajeria import ErrorDeNegocio, exigir_rol
 from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -20,6 +20,10 @@ class Registro(BaseModel):
 class Login(BaseModel):
     correo: EmailStr
     password: str = Field(max_length=128)
+
+
+class CorreoDeValidador(BaseModel):
+    correo: EmailStr
 
 
 def a_dict(usuario: Usuario) -> dict:
@@ -62,6 +66,19 @@ def registrar_acciones(bus, sesiones: Sesiones, jwt_secret: str) -> None:
         if not await asyncio.to_thread(verificar, credenciales.password, hash_guardado):
             raise ErrorDeNegocio("no_autorizado", "Correo o contraseña incorrectos")
         return {"token": emitir_token(usuario, jwt_secret), "usuario": a_dict(usuario)}
+
+    @bus.accion("buscar_validador")
+    async def buscar_validador(datos: dict, identidad) -> dict:
+        exigir_rol(identidad, "organizador")
+        correo = CorreoDeValidador(**datos).correo.lower()
+        async with sesiones() as sesion:
+            usuario = await sesion.scalar(
+                select(Usuario).where(Usuario.correo == correo, Usuario.rol == "validador")
+            )
+        # No distingue "no existe" de "es un cliente": así no revela quién compra entradas.
+        if usuario is None:
+            raise ErrorDeNegocio("no_encontrado", "No hay un validador con ese correo")
+        return a_dict(usuario)
 
 
 async def sembrar_internos(sesiones: Sesiones, cuentas: list[tuple[str, str, str, str]]) -> None:

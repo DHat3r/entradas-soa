@@ -159,20 +159,6 @@
   background: var(--superficie);
 }
 
-.in-tarjeta h2 {
-  font-size: 1.35rem;
-  overflow-wrap: anywhere;
-}
-
-.in-evento-cabecera {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 0.75rem;
-}
-
-.in-datos,
 .in-ayuda {
   color: var(--texto-suave);
   font-size: 0.95rem;
@@ -192,53 +178,6 @@
   display: flex;
   flex-wrap: wrap;
   gap: 0.75rem;
-}
-
-/* ── Tablas: el contenedor hace scroll horizontal en móvil ───── */
-.in-tabla-wrap {
-  overflow-x: auto;
-  border: 1px solid var(--borde);
-  border-radius: var(--radio);
-  background: var(--superficie);
-}
-
-.in-tabla-wrap table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 0.95rem;
-}
-
-.in-tabla-wrap th,
-.in-tabla-wrap td {
-  padding: 0.55rem 0.75rem;
-  border-bottom: 1px solid var(--borde);
-  text-align: left;
-  white-space: nowrap;
-}
-
-.in-tabla-wrap thead th {
-  color: var(--texto-suave);
-  font-size: 0.85rem;
-  font-weight: 600;
-}
-
-.in-tabla-wrap tbody th {
-  font-weight: 600;
-}
-
-.in-tabla-wrap tfoot th,
-.in-tabla-wrap tfoot td {
-  border-top: 2px solid var(--borde);
-  border-bottom: 0;
-  background: var(--superficie-alta);
-  font-weight: 700;
-}
-
-.in-rotulo {
-  display: block;
-  color: var(--texto-suave);
-  font-size: 0.8rem;
-  font-weight: 400;
 }
 
 .in-sectores {
@@ -313,61 +252,426 @@
   font-weight: 600;
 }
 
-.in-panel {
-  display: flex;
-  align-items: center;
-  gap: 1.25rem;
-  min-height: 180px;
-  padding: 1.5rem;
-  border: 2px solid var(--borde);
-  border-radius: var(--radio);
-  background: var(--superficie);
+/* ── Boleto con talón ────────────────────────────────────────── */
+.in-pagina {
+  --papel: var(--superficie-alta);
 }
 
-.in-panel > div {
+/* En claro, la superficie contrasta con el fondo más que la superficie alta. */
+:root[data-tema="claro"] .in-pagina {
+  --papel: var(--superficie);
+}
+
+.in-boleto {
+  --muesca: 12px;
+  --talon: 230px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--talon);
   min-width: 0;
+  /* Sigue la silueta troquelada, cosa que box-shadow no hace. */
+  filter: drop-shadow(0 8px 18px var(--sombra-suave));
 }
 
-.in-panel h2 {
-  font-size: clamp(1.6rem, 6vw, 2.4rem);
-  font-weight: 800;
+/* Cada lado recorta un cuarto de círculo en la unión: juntos forman la muesca. */
+.in-boleto-cuerpo {
+  display: grid;
+  align-content: start;
+  gap: 1.25rem;
+  min-width: 0;
+  padding: 1.5rem;
+  border-radius: 14px 0 0 14px;
+  background:
+    radial-gradient(circle at 100% 0, transparent var(--muesca), var(--papel) 0) top / 100% 51%
+      no-repeat,
+    radial-gradient(circle at 100% 100%, transparent var(--muesca), var(--papel) 0) bottom / 100%
+      50% no-repeat;
+}
+
+.in-boleto-talon {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 1.25rem;
+  min-width: 0;
+  padding: 1.5rem 1.25rem;
+  border-radius: 0 14px 14px 0;
+  background:
+    radial-gradient(circle at 0 0, transparent var(--muesca), var(--papel) 0) top / 100% 51%
+      no-repeat,
+    radial-gradient(circle at 0 100%, transparent var(--muesca), var(--papel) 0) bottom / 100% 50%
+      no-repeat;
+  text-align: center;
+}
+
+/* La línea punteada no toca las muescas. */
+.in-boleto-talon::before {
+  content: "";
+  position: absolute;
+  top: calc(var(--muesca) + 4px);
+  bottom: calc(var(--muesca) + 4px);
+  left: -1px;
+  border-left: 2px dashed var(--borde-control);
+}
+
+.in-boleto h2 {
+  font-size: clamp(1.5rem, 4vw, 2rem);
   overflow-wrap: anywhere;
 }
 
-.in-panel p {
+.in-boleto header {
+  display: grid;
+  justify-items: start;
+  gap: 0.4rem;
+}
+
+.in-boleto-talon p {
+  display: grid;
+}
+
+.in-cifra {
+  color: var(--acento);
+  font-size: 3.5rem;
+  font-weight: 900;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+.in-ingresos {
+  font-size: 1.35rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.in-ocupacion {
+  display: grid;
+  gap: 1rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.in-ocupacion li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0.3rem 1rem;
+  overflow-wrap: anywhere;
+}
+
+.in-ocupacion li > :nth-child(n + 3) {
+  grid-column: 1 / -1;
+}
+
+.in-precio {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.in-barra-ocupacion {
+  display: block;
+  height: 10px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--fondo);
+  box-shadow: inset 0 0 0 1px var(--borde-control);
+}
+
+.in-barra-ocupacion > span {
+  display: block;
+  height: 100%;
+  background: var(--acento);
+}
+
+/* ── Validadores: una credencial por persona ─────────────────── */
+.in-validadores summary {
+  min-height: 44px;
+  padding-block: 0.6rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.in-validadores-cuerpo {
+  display: grid;
+  gap: 0.75rem;
+  padding-top: 0.5rem;
+}
+
+.in-credenciales {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr));
+  gap: 0.75rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* La ranura de arriba es por donde pasaría la cinta de la credencial. */
+.in-credencial {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 1.5rem 1rem 0.85rem;
+  border-radius: 6px 6px 18px 18px;
+  background: var(--seleccion-fondo);
+}
+
+.in-credencial::before {
+  content: "";
+  position: absolute;
+  top: 8px;
+  left: calc(50% - 22px);
+  width: 44px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--papel);
+}
+
+.in-credencial div {
+  display: grid;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.in-credencial span {
+  font-size: 0.9rem;
+}
+
+.in-asignar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 0.75rem;
+}
+
+.in-asignar .campo {
+  flex: 1 1 220px;
+}
+
+/* ── Puerta: elegir evento, aforo y resultado ────────────────── */
+.in-puertas {
+  display: grid;
+  gap: 0.75rem;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.in-puertas legend {
+  margin-bottom: 0.75rem;
+  padding: 0;
+  font-weight: 700;
+}
+
+.in-opcion {
+  --muesca: 10px;
+  --talon: 104px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--talon);
+  cursor: pointer;
+}
+
+.in-opcion-cuerpo,
+.in-opcion-talon {
+  --color: var(--papel);
+  display: grid;
+  align-content: center;
+  padding: 1rem 1.25rem;
+}
+
+.in-opcion-cuerpo {
+  overflow-wrap: anywhere;
+  border-radius: 12px 0 0 12px;
+  background:
+    radial-gradient(circle at 100% 0, transparent var(--muesca), var(--color) 0) top / 100% 51%
+      no-repeat,
+    radial-gradient(circle at 100% 100%, transparent var(--muesca), var(--color) 0) bottom / 100%
+      50% no-repeat;
+}
+
+.in-opcion-cuerpo strong {
   font-size: 1.15rem;
 }
 
-.in-panel-espera {
-  justify-content: center;
-  color: var(--texto-suave);
+.in-opcion-talon {
+  position: relative;
+  justify-items: center;
+  gap: 0.35rem;
+  padding-inline: 0.5rem;
+  border-radius: 0 12px 12px 0;
+  background:
+    radial-gradient(circle at 0 0, transparent var(--muesca), var(--color) 0) top / 100% 51%
+      no-repeat,
+    radial-gradient(circle at 0 100%, transparent var(--muesca), var(--color) 0) bottom / 100%
+      50% no-repeat;
+  font-size: 0.85rem;
+  font-weight: 700;
 }
 
-.in-panel-ok {
-  background: var(--exito-fondo);
-  border-color: var(--exito);
+.in-opcion-talon::before {
+  content: "";
+  position: absolute;
+  top: calc(var(--muesca) + 4px);
+  bottom: calc(var(--muesca) + 4px);
+  left: -1px;
+  border-left: 2px dashed var(--borde-control);
+}
+
+.in-opcion input {
+  width: 22px;
+  height: 22px;
+  accent-color: var(--acento);
+}
+
+.in-opcion:has(input:checked) > span {
+  --color: var(--seleccion-fondo);
+}
+
+.in-opcion:has(input:checked) {
+  filter: drop-shadow(0 0 1px var(--acento)) drop-shadow(0 0 1px var(--acento));
+}
+
+.in-opcion:has(input:focus-visible) {
+  outline: 2px solid var(--acento);
+  outline-offset: 3px;
+}
+
+.in-aforo {
+  display: grid;
+  gap: 0.5rem;
+  font-size: 1.25rem;
+}
+
+.in-aforo strong {
+  font-size: clamp(2.25rem, 9vw, 3.5rem);
+  font-weight: 900;
+  font-variant-numeric: tabular-nums;
+}
+
+.in-aforo .in-barra-ocupacion {
+  height: 16px;
+}
+
+.in-resultado {
+  --talon: 130px;
+}
+
+.in-resultado .in-boleto-cuerpo {
+  display: flex;
+  align-items: center;
+  min-height: 180px;
+}
+
+.in-resultado .in-boleto-cuerpo > div {
+  min-width: 0;
+}
+
+.in-resultado h2 {
+  font-size: clamp(1.5rem, 6vw, 2.4rem);
+}
+
+.in-resultado p {
+  font-size: 1.1rem;
+}
+
+.in-resultado .in-boleto-talon {
+  font-size: 1.15rem;
+  font-weight: 900;
+}
+
+.in-pagina .in-resultado-ok,
+:root[data-tema="claro"] .in-pagina .in-resultado-ok {
+  --papel: var(--exito-fondo);
   color: var(--exito);
 }
 
-.in-panel-error {
-  background: var(--error-fondo);
-  border-color: var(--error);
+.in-pagina .in-resultado-error,
+:root[data-tema="claro"] .in-pagina .in-resultado-error {
+  --papel: var(--error-fondo);
   color: var(--error);
+}
+
+/* Aceptada: el talón se desprende por la perforación. Rechazada: el boleto queda entero. */
+.in-resultado-ok .in-boleto-talon {
+  transform: translate(14px, 6px) rotate(3deg);
+  animation: cortar-talon 320ms ease-out;
+}
+
+.in-resultado-ok {
+  padding-right: 18px;
+}
+
+@keyframes cortar-talon {
+  from {
+    transform: none;
+  }
 }
 
 .in-simbolo {
   display: grid;
   flex: none;
   place-items: center;
-  width: 72px;
-  height: 72px;
+  width: 64px;
+  height: 64px;
   border-radius: 50%;
-  background: var(--superficie-alta);
-  font-size: 2.5rem;
+  background: var(--fondo);
+  font-size: 2.25rem;
   font-weight: 800;
 }
 
-.in-panel-ok .in-simbolo {
+.in-resultado-ok .in-simbolo {
   background: var(--exito);
   color: var(--exito-fondo);
+}
+
+/* En móvil el talón pasa abajo y la perforación queda horizontal. */
+@media (max-width: 759px) {
+  .in-boleto {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .in-boleto-cuerpo {
+    padding: 1.25rem 1rem;
+    border-radius: 14px 14px 0 0;
+    background:
+      radial-gradient(circle at 0 100%, transparent var(--muesca), var(--papel) 0) left / 51% 100%
+        no-repeat,
+      radial-gradient(circle at 100% 100%, transparent var(--muesca), var(--papel) 0) right / 50%
+        100% no-repeat;
+  }
+
+  .in-boleto-talon {
+    padding: 1.25rem 1rem;
+    border-radius: 0 0 14px 14px;
+    background:
+      radial-gradient(circle at 0 0, transparent var(--muesca), var(--papel) 0) left / 51% 100%
+        no-repeat,
+      radial-gradient(circle at 100% 0, transparent var(--muesca), var(--papel) 0) right / 50% 100%
+        no-repeat;
+  }
+
+  .in-boleto-talon::before {
+    top: -1px;
+    right: calc(var(--muesca) + 4px);
+    bottom: auto;
+    left: calc(var(--muesca) + 4px);
+    border-top: 2px dashed var(--borde-control);
+    border-left: 0;
+  }
+
+  .in-resultado .in-boleto-cuerpo {
+    min-height: 140px;
+    gap: 1rem;
+  }
+
+  .in-resultado-ok {
+    padding-right: 0;
+    padding-bottom: 14px;
+  }
+
+  .in-resultado-ok .in-boleto-talon {
+    transform: translate(4px, 12px) rotate(2deg);
+  }
 }

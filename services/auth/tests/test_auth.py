@@ -108,3 +108,45 @@ async def test_seed_crea_cuentas_internas_una_sola_vez(sesiones, bus):
     assert respuesta["usuario"]["rol"] == "organizador"
     async with sesiones() as sesion:
         assert len((await sesion.scalars(select(Usuario))).all()) == 1
+
+
+ORGANIZADOR = {"usuario_id": "u1", "rol": "organizador", "correo": "org@entradas.dev"}
+PUERTA = ("Puerta", "puerta@entradas.dev", "Clave1234", "validador")
+
+
+async def test_buscar_validador_ignora_mayusculas_y_no_expone_el_hash(sesiones, bus):
+    await sembrar_internos(sesiones, [PUERTA])
+
+    encontrado = await bus.llamar(
+        "buscar_validador", {"correo": "Puerta@Entradas.DEV"}, ORGANIZADOR
+    )
+
+    assert encontrado["correo"] == "puerta@entradas.dev"
+    assert encontrado["rol"] == "validador"
+    assert "password_hash" not in encontrado
+
+
+@pytest.mark.parametrize("correo", ["nadie@correo.cl", "ana@correo.cl"])
+async def test_buscar_validador_no_distingue_un_cliente_de_un_correo_inexistente(bus, correo):
+    await bus.llamar("registrar", ANA)
+
+    with pytest.raises(ErrorDeNegocio) as error:
+        await bus.llamar("buscar_validador", {"correo": correo}, ORGANIZADOR)
+
+    assert error.value.codigo == "no_encontrado"
+    assert error.value.mensaje == "No hay un validador con ese correo"
+
+
+@pytest.mark.parametrize(
+    ("identidad", "codigo"),
+    [
+        (None, "no_autorizado"),
+        ({**ORGANIZADOR, "rol": "cliente"}, "prohibido"),
+        ({**ORGANIZADOR, "rol": "validador"}, "prohibido"),
+    ],
+)
+async def test_buscar_validador_exige_ser_organizador(bus, identidad, codigo):
+    with pytest.raises(ErrorDeNegocio) as error:
+        await bus.llamar("buscar_validador", {"correo": "puerta@entradas.dev"}, identidad)
+
+    assert error.value.codigo == codigo

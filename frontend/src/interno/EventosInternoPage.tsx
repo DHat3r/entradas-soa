@@ -1,17 +1,17 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
-import { api, ErrorApi, type Evento, type Sector } from "../lib/api";
+import { api, ErrorApi, type Evento } from "../lib/api";
 import { fechaLarga, pesos } from "../lib/formato";
 import { useCarga } from "../lib/useCarga";
+import { porcentaje, totalesDe } from "./boletos";
+import { Validadores } from "./Validadores";
 
-/** Suma lo vendido y los ingresos potenciales (incluye cupos apartados aún no pagados). */
-function totalesDe(sectores: Sector[]) {
-  return sectores.reduce(
-    (acumulado, sector) => ({
-      vendidas: acumulado.vendidas + sector.vendidos,
-      ingresos: acumulado.ingresos + sector.precio_clp * sector.vendidos,
-    }),
-    { vendidas: 0, ingresos: 0 },
+/** Decorativa: el mismo dato va en texto al lado. */
+export function Barra({ parte, total }: { parte: number; total: number }) {
+  return (
+    <span className="in-barra-ocupacion" aria-hidden="true">
+      <span style={{ width: `${porcentaje(parte, total)}%` }} />
+    </span>
   );
 }
 
@@ -71,56 +71,46 @@ export function EventosInternoPage() {
             const publicado = evento.estado === "PUBLICADO";
             const totales = totalesDe(evento.sectores);
             return (
-              <article key={evento.id} className="in-tarjeta">
-                <div className="in-evento-cabecera">
-                  <div>
+              <article key={evento.id} className="in-boleto">
+                <div className="in-boleto-cuerpo">
+                  <header>
+                    <span
+                      className={`etiqueta ${publicado ? "in-etiqueta-publicado" : "in-etiqueta-borrador"}`}
+                    >
+                      {publicado ? "Publicado" : "Borrador"}
+                    </span>
                     <h2>{evento.nombre}</h2>
-                    <p className="in-datos">
+                    <p className="in-ayuda">
                       {fechaLarga(evento.fecha)} · {evento.lugar}
                     </p>
-                  </div>
-                  <span
-                    className={`etiqueta ${publicado ? "in-etiqueta-publicado" : "in-etiqueta-borrador"}`}
-                  >
-                    {publicado ? "Publicado" : "Borrador"}
-                  </span>
+                  </header>
+
+                  <ul className="in-ocupacion">
+                    {evento.sectores.map((sector) => (
+                      <li key={sector.id}>
+                        <strong>{sector.nombre}</strong>
+                        <span className="in-precio">{pesos(sector.precio_clp)}</span>
+                        <Barra parte={sector.vendidos} total={sector.capacidad} />
+                        <span className="in-ayuda">
+                          {sector.vendidos} de {sector.capacidad} apartadas o vendidas ·{" "}
+                          {sector.disponibles} disponibles
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+
+                  <Validadores eventoId={evento.id} evento={evento.nombre} />
                 </div>
 
-                <div className="in-tabla-wrap">
-                  <table>
-                    <thead>
-                      <tr>
-                        <th scope="col">Sector</th>
-                        <th scope="col">Precio</th>
-                        <th scope="col">Apartadas o vendidas</th>
-                        <th scope="col">Disponibles</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {evento.sectores.map((sector) => (
-                        <tr key={sector.id}>
-                          <th scope="row">{sector.nombre}</th>
-                          <td>{pesos(sector.precio_clp)}</td>
-                          <td>{sector.vendidos}</td>
-                          <td>{sector.disponibles}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                    <tfoot>
-                      <tr>
-                        <th scope="row">Total</th>
-                        <td>
-                          <span className="in-rotulo">Ingresos potenciales</span>
-                          {pesos(totales.ingresos)}
-                        </td>
-                        <td>{totales.vendidas}</td>
-                        <td></td>
-                      </tr>
-                    </tfoot>
-                  </table>
-                </div>
-
-                <div className="in-acciones">
+                <div className="in-boleto-talon">
+                  <p>
+                    <strong className="in-cifra">{totales.vendidas}</strong>
+                    <span className="in-ayuda">apartadas o vendidas</span>
+                  </p>
+                  <p>
+                    <strong className="in-ingresos">{pesos(totales.ingresos)}</strong>
+                    <span className="in-ayuda">ingresos potenciales</span>
+                  </p>
                   {publicado ? (
                     <Link className="boton boton-borde" to={`/eventos/${evento.id}`}>
                       Ver como cliente

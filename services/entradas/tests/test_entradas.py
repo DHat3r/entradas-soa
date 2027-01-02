@@ -1,5 +1,6 @@
 import asyncio
 import uuid
+from datetime import UTC, datetime
 
 import pytest
 from basedatos import sesiones_de_prueba
@@ -9,12 +10,14 @@ from sqlalchemy import func, select, update
 
 from app.acciones import registrar_acciones
 from app.codigos import generar_codigo, leer_codigo
-from app.modelos import Base, Entrada, EventoPendiente
+from app.modelos import Asignacion, Base, Entrada, EventoPendiente
 
 SECRETO = "secreto-de-qr-con-mas-de-32-caracteres"
 ANA = {"usuario_id": str(uuid.uuid4()), "rol": "cliente", "correo": "ana@correo.cl"}
 BETO = {"usuario_id": str(uuid.uuid4()), "rol": "cliente", "correo": "beto@correo.cl"}
 PUERTA = {"usuario_id": str(uuid.uuid4()), "rol": "validador", "correo": "puerta@entradas.dev"}
+# Todas las entradas de estas pruebas son del evento que PUERTA controla.
+EVENTO_ID = uuid.uuid4()
 
 
 def confirmada(cantidad=2) -> dict:
@@ -22,7 +25,7 @@ def confirmada(cantidad=2) -> dict:
         "reserva_id": str(uuid.uuid4()),
         "cliente_id": ANA["usuario_id"],
         "cliente_correo": ANA["correo"],
-        "evento_id": str(uuid.uuid4()),
+        "evento_id": str(EVENTO_ID),
         "evento_nombre": "Concierto",
         "sector_nombre": "General",
         "cantidad": cantidad,
@@ -36,7 +39,22 @@ async def sesiones():
 
 
 @pytest.fixture
-def bus(sesiones):
+async def bus(sesiones):
+    async with sesiones() as sesion:
+        sesion.add(
+            Asignacion(
+                evento_id=EVENTO_ID,
+                validador_id=uuid.UUID(PUERTA["usuario_id"]),
+                organizador_id=uuid.uuid4(),
+                validador_nombre="Puerta",
+                validador_correo=PUERTA["correo"],
+                evento_nombre="Concierto",
+                evento_lugar="Teatro",
+                evento_fecha=datetime(2027, 3, 1, tzinfo=UTC),
+            )
+        )
+        await sesion.commit()
+
     async def despachar():
         await despachar_pendientes(bus, sesiones, EventoPendiente)
 
