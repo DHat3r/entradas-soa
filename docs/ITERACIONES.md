@@ -92,3 +92,15 @@
 
 **Límite conocido**
 - Reconoce los eventos por su nombre: si el organizador de demo crea uno vigente que se llame igual, no se carga el de ejemplo.
+
+## 01-01-2027: volver al evento tras confirmar la cuenta
+
+**Qué se hizo**
+- Quien se registra a mitad de una compra vuelve a su evento después de confirmar e ingresar.
+
+**Decisiones**
+- El destino se guarda en el navegador y no en el enlace del correo, para no pasar la ruta por cuatro servicios.
+- Se borra al usarlo, y se valida que sea una ruta interna.
+
+**Límite conocido**
+- Si el enlace se abre en otro equipo o navegador, se vuelve a la portada.
