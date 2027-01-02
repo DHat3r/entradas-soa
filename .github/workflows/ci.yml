@@ -30,6 +30,7 @@ jobs:
       matrix:
         carpeta:
           - libs/mensajeria
+          - libs/basedatos
           - services/auth
           - services/gateway
           - services/eventos

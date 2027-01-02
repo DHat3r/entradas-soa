@@ -2,13 +2,14 @@ import uuid
 from datetime import UTC, datetime
 
 from basedatos import Sesiones
+from basedatos.outbox import encolar
 from mensajeria import ErrorDeNegocio, exigir_rol
 from pydantic import BaseModel, Field
 from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert
 
 from app.codigos import generar_codigo, leer_codigo, qr_como_data_uri
-from app.modelos import Entrada
+from app.modelos import Entrada, EventoPendiente
 
 
 class ReservaConfirmada(BaseModel):
@@ -42,8 +43,8 @@ def registrar_acciones(bus, sesiones: Sesiones, qr_secret: str) -> None:
         reserva = ReservaConfirmada.model_validate(datos)
         filas = [
             {
-                # Determinista: si este commit falla y el evento se reentrega, los QR que ya
-                # salieron en el correo siguen siendo válidos.
+                # Determinista: el id depende solo de la reserva y el número, así que repetir el
+                # procesamiento nunca cambia un QR.
                 "id": uuid.uuid5(reserva.reserva_id, str(numero)),
                 "reserva_id": reserva.reserva_id,
                 "numero": numero,
@@ -66,7 +67,9 @@ def registrar_acciones(bus, sesiones: Sesiones, qr_secret: str) -> None:
                     .order_by(Entrada.numero)
                 )
             ).all()
-            await bus.publicar(
+            encolar(
+                sesion,
+                EventoPendiente,
                 "entradas.emitidas",
                 {
                     "reserva_id": str(reserva.reserva_id),

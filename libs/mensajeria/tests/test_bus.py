@@ -1,13 +1,15 @@
 """Pruebas contra un RabbitMQ real: lo que importa aquí es cómo se comporta el broker."""
 
 import asyncio
+import json
 import os
 import time
 import uuid
+from datetime import datetime
 
 import pytest
 from aio_pika.exceptions import DeliveryError
-from mensajeria import Bus, ErrorDeNegocio, SinRespuesta
+from mensajeria import Bus, ErrorDeNegocio, SinRespuesta, fallidos
 from mensajeria.bus import MAX_INTENTOS_EVENTO
 from pydantic import BaseModel
 
@@ -18,14 +20,15 @@ URL = os.getenv("RABBITMQ_URL", "amqp://entradas:cambia-esto-en-local@localhost:
 async def buses():
     creados = []
 
-    def crear(servicio: str) -> Bus:
-        bus = Bus(URL, servicio)
+    def crear(servicio: str, espera_base: float = 1.0) -> Bus:
+        bus = Bus(URL, servicio, espera_base=espera_base)
         creados.append(bus)
         return bus
 
     yield crear
     for bus in creados:
-        for cola in (f"rpc.{bus.servicio}", f"{bus.servicio}.eventos"):
+        colas = (f"rpc.{bus.servicio}", f"{bus.servicio}.eventos", f"{bus.servicio}.fallidos")
+        for cola in colas:
             if bus._canal and (bus._acciones or bus._eventos):
                 await bus._canal.queue_delete(cola)
         await bus.cerrar()
@@ -187,39 +190,123 @@ async def test_publicar_evento_sin_consumidores_falla_en_vez_de_perderse(buses):
         await publicador.publicar(f"nadie.{uuid.uuid4().hex[:8]}", {})
 
 
-async def test_evento_que_siempre_falla_se_descarta_tras_el_maximo_de_intentos(buses):
+async def test_evento_que_siempre_falla_pasa_a_fallidos_tras_el_maximo_de_intentos(buses):
     tipo = f"prueba.{uuid.uuid4().hex[:8]}"
     entregas = []
-    consumidor = Bus(URL, nombre_unico("consumidor"), espera_base=0)
-    buses_creados = buses(nombre_unico("publicador"))
+    consumidor = buses(nombre_unico("consumidor"), espera_base=0)
+    publicador = buses(nombre_unico("publicador"))
 
     @consumidor.al_recibir(tipo)
     async def manejar(datos):
         entregas.append(1)
-        raise RuntimeError("falla permanente")
+        raise RuntimeError("correo=ana@correo.cl")
 
     await consumidor.conectar()
-    await buses_creados.conectar()
-    await buses_creados.publicar(tipo, {})
+    await publicador.conectar()
+    evento_id = uuid.uuid4()
+    await publicador.publicar(tipo, {"reserva_id": "r1"}, evento_id=evento_id)
 
-    for _ in range(100):
-        await asyncio.sleep(0.1)
-        if len(entregas) >= MAX_INTENTOS_EVENTO:
-            break
+    cola = await publicador._canal.declare_queue(f"{consumidor.servicio}.fallidos", passive=True)
+    mensaje = await esperar_mensaje(cola)
     # Margen para detectar entregas de más.
     await asyncio.sleep(1)
-    cantidad = len(entregas)
-    await consumidor._canal.queue_delete(f"{consumidor.servicio}.eventos")
-    await consumidor.cerrar()
 
-    assert cantidad == MAX_INTENTOS_EVENTO
+    assert len(entregas) == MAX_INTENTOS_EVENTO
+    assert mensaje.message_id == str(evento_id)
+    assert json.loads(mensaje.body)["datos"] == {"reserva_id": "r1"}
+    assert mensaje.headers["x-intentos"] == MAX_INTENTOS_EVENTO
+    assert mensaje.headers["x-error"] == "RuntimeError"
+    assert datetime.fromisoformat(mensaje.headers["x-fallido-en"])
+    assert "ana@correo.cl" not in str(mensaje.headers) + mensaje.body.decode()
+    await mensaje.nack(requeue=True)
+
+
+async def esperar_mensaje(cola):
+    async with asyncio.timeout(15):
+        while True:
+            mensaje = await cola.get(fail=False)
+            if mensaje:
+                return mensaje
+            await asyncio.sleep(0.1)
+
+
+async def dejar_uno_en_fallidos(buses, manejador_arreglado: asyncio.Event):
+    """Consumidor que falla hasta que se marque como arreglado, con un evento ya en fallidos."""
+    tipo = f"prueba.{uuid.uuid4().hex[:8]}"
+    recibidos = []
+    consumidor = buses(nombre_unico("consumidor"), espera_base=0)
+    publicador = buses(nombre_unico("publicador"))
+
+    @consumidor.al_recibir(tipo)
+    async def manejar(datos):
+        if not manejador_arreglado.is_set():
+            raise RuntimeError("password=secreta")
+        recibidos.append(datos)
+
+    await consumidor.conectar()
+    await publicador.conectar()
+    await publicador.publicar(tipo, {"correo": "ana@correo.cl"})
+    async with asyncio.timeout(15):
+        while not await fallidos.listar(URL, consumidor.servicio):
+            await asyncio.sleep(0.1)
+    return consumidor.servicio, tipo, recibidos
+
+
+async def test_listar_no_consume_ni_muestra_datos_ni_el_texto_del_error(buses):
+    servicio, tipo, _ = await dejar_uno_en_fallidos(buses, asyncio.Event())
+
+    # Más veces que el límite de reentregas por defecto de una cola quorum (20).
+    for _ in range(25):
+        [fila] = await fallidos.listar(URL, servicio)
+
+    assert fila["tipo"] == tipo
+    assert fila["intentos"] == MAX_INTENTOS_EVENTO
+    assert fila["error"] == "RuntimeError"
+    assert set(fila) == {"id", "tipo", "intentos", "error", "fallido_en"}
+    assert "secreta" not in str(fila)
+    assert "ana@correo.cl" not in str(fila)
+
+
+async def test_reenviar_hace_que_el_manejador_arreglado_lo_procese(buses):
+    arreglado = asyncio.Event()
+    servicio, _, recibidos = await dejar_uno_en_fallidos(buses, arreglado)
+    [fila] = await fallidos.listar(URL, servicio)
+    arreglado.set()
+
+    assert await fallidos.reenviar(URL, servicio, id="otro-id") == 0
+    assert await fallidos.reenviar(URL, servicio, id=fila["id"]) == 1
+
+    async with asyncio.timeout(5):
+        while not recibidos:
+            await asyncio.sleep(0.05)
+    assert recibidos == [{"correo": "ana@correo.cl"}]
+    assert await fallidos.listar(URL, servicio) == []
+
+
+async def test_descartar_exige_indicar_que_y_saca_solo_eso(buses):
+    servicio, _, _ = await dejar_uno_en_fallidos(buses, asyncio.Event())
+    [fila] = await fallidos.listar(URL, servicio)
+
+    with pytest.raises(ValueError):
+        await fallidos.descartar(URL, servicio)
+    assert await fallidos.descartar(URL, servicio, id="otro-id") == 0
+    assert len(await fallidos.listar(URL, servicio)) == 1
+    assert await fallidos.descartar(URL, servicio, id=fila["id"]) == 1
+    assert await fallidos.listar(URL, servicio) == []
+
+
+def test_la_linea_de_comandos_no_descarta_sin_id_ni_todos():
+    with pytest.raises(SystemExit) as salida:
+        fallidos.main(["descartar", "reservas"])
+
+    assert salida.value.code == 2
 
 
 async def test_reintento_de_evento_espera_antes_de_volver_a_la_cola(buses):
     tipo = f"prueba.{uuid.uuid4().hex[:8]}"
     momentos = []
     logrado = asyncio.get_running_loop().create_future()
-    consumidor = Bus(URL, nombre_unico("consumidor"), espera_base=0.3)
+    consumidor = buses(nombre_unico("consumidor"), espera_base=0.3)
     publicador = buses(nombre_unico("publicador"))
 
     @consumidor.al_recibir(tipo)
@@ -233,7 +320,5 @@ async def test_reintento_de_evento_espera_antes_de_volver_a_la_cola(buses):
     await publicador.conectar()
     await publicador.publicar(tipo, {})
     await asyncio.wait_for(logrado, 10)
-    await consumidor._canal.queue_delete(f"{consumidor.servicio}.eventos")
-    await consumidor.cerrar()
 
     assert momentos[1] - momentos[0] >= 0.3

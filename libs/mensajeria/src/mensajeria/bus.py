@@ -19,17 +19,28 @@ from mensajeria.errores import ErrorDeNegocio, SinRespuesta
 EXCHANGE_EVENTOS = "entradas.eventos"
 TIEMPO_RESPUESTA_SEGUNDOS = 5.0
 TIEMPO_PUBLICACION_SEGUNDOS = 10.0
-# Intentos por evento. Con la espera creciente suman unos 3 minutos antes de descartarlo.
+# Intentos por evento. Con la espera creciente suman unos 3 minutos antes de apartarlo en fallidos.
 MAX_INTENTOS_EVENTO = 10
 ESPERA_MAXIMA_SEGUNDOS = 30.0
 ENCABEZADO_INTENTOS = "x-intentos"
+ENCABEZADO_FALLIDO_EN = "x-fallido-en"
+ENCABEZADO_ERROR = "x-error"
 PREFETCH = 20
+LIMITE_REENTREGAS_FALLIDOS = 1_000_000
 
 Identidad = dict[str, Any] | None
 ManejadorAccion = Callable[[dict, Identidad], Awaitable[Any]]
 ManejadorEvento = Callable[[dict], Awaitable[None]]
 
 log = logging.getLogger("mensajeria")
+
+
+def cola_de_eventos(servicio: str) -> str:
+    return f"{servicio}.eventos"
+
+
+def cola_de_fallidos(servicio: str) -> str:
+    return f"{servicio}.fallidos"
 
 
 class Bus:
@@ -81,8 +92,18 @@ class Bus:
             cola = await self._canal.declare_queue(f"rpc.{self.servicio}", durable=True)
             await cola.consume(self._atender_accion)
         if self._eventos:
+            # Desde RabbitMQ 4 una cola quorum descarta por defecto tras 20 reentregas, y aquí nada
+            # debe perderse solo por haber sido revisado. (pamqp no sabe codificar el -1 sin tope.)
+            await self._canal.declare_queue(
+                cola_de_fallidos(self.servicio),
+                durable=True,
+                arguments={
+                    "x-queue-type": "quorum",
+                    "x-delivery-limit": LIMITE_REENTREGAS_FALLIDOS,
+                },
+            )
             cola = await self._canal.declare_queue(
-                f"{self.servicio}.eventos",
+                cola_de_eventos(self.servicio),
                 durable=True,
                 arguments={"x-queue-type": "quorum"},
             )
@@ -135,10 +156,11 @@ class Bus:
             return respuesta["datos"]
         raise ErrorDeNegocio(respuesta["error"]["codigo"], respuesta["error"]["mensaje"])
 
-    async def publicar(self, tipo: str, datos: dict) -> None:
+    async def publicar(self, tipo: str, datos: dict, evento_id: uuid.UUID | None = None) -> None:
         """Publica un evento persistente. Falla si ninguna cola lo recibiría."""
         evento = {
-            "id": str(uuid.uuid4()),
+            # Con evento_id, una repetición del mismo evento se reconoce por su id.
+            "id": str(evento_id or uuid.uuid4()),
             "tipo": tipo,
             "ocurrido_en": datetime.now(UTC).isoformat(),
             "datos": datos,
@@ -200,13 +222,13 @@ class Bus:
             manejador = self._eventos.get(evento["tipo"])
             if manejador:
                 await manejador(evento["datos"])
-        except Exception:
+        except Exception as error:
             intento = int((mensaje.headers or {}).get(ENCABEZADO_INTENTOS, 0)) + 1
             if intento >= MAX_INTENTOS_EVENTO:
                 log.exception(
-                    "Se descarta un evento en %s tras %s intentos", self.servicio, intento
+                    "Un evento de %s pasa a fallidos tras %s intentos", self.servicio, intento
                 )
-                await mensaje.ack()
+                await self._apartar_fallido(mensaje, intento, error)
                 return
             log.exception("Falló un evento en %s (intento %s)", self.servicio, intento)
             # Con espera: sin ella, un fallo de unos segundos en una dependencia agotaría los
@@ -223,7 +245,7 @@ class Bus:
                         delivery_mode=aio_pika.DeliveryMode.PERSISTENT,
                         headers={ENCABEZADO_INTENTOS: intento},
                     ),
-                    routing_key=f"{self.servicio}.eventos",
+                    routing_key=cola_de_eventos(self.servicio),
                     timeout=TIEMPO_PUBLICACION_SEGUNDOS,
                 )
             except Exception:
@@ -234,6 +256,34 @@ class Bus:
             await mensaje.ack()
         else:
             await mensaje.ack()
+
+    async def _apartar_fallido(
+        self, mensaje: AbstractIncomingMessage, intentos: int, error: Exception
+    ) -> None:
+        try:
+            await self._canal.default_exchange.publish(
+                aio_pika.Message(
+                    mensaje.body,
+                    content_type="application/json",
+                    message_id=mensaje.message_id,
+                    delivery_mode=aio_pika.DeliveryMode.PERSISTENT,
+                    headers={
+                        ENCABEZADO_INTENTOS: intentos,
+                        ENCABEZADO_FALLIDO_EN: datetime.now(UTC).isoformat(),
+                        # Solo la clase: el mensaje de la excepción podría llevar datos personales.
+                        ENCABEZADO_ERROR: type(error).__name__,
+                    },
+                ),
+                routing_key=cola_de_fallidos(self.servicio),
+                timeout=TIEMPO_PUBLICACION_SEGUNDOS,
+            )
+        except Exception:
+            log.exception("No se pudo guardar un evento fallido en %s", self.servicio)
+            # Con espera: al devolverlo se reentrega enseguida y volvería a fallar sin pausa.
+            await asyncio.sleep(min(self._espera_base * 2**intentos, ESPERA_MAXIMA_SEGUNDOS))
+            await mensaje.nack(requeue=True)
+            return
+        await mensaje.ack()
 
 
 def _respuesta_de_error(codigo: str, mensaje: str) -> dict:

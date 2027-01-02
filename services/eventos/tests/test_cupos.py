@@ -4,11 +4,12 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from basedatos import sesiones_de_prueba
+from basedatos.outbox import despachar_pendientes
 from mensajeria import BusDePrueba, ErrorDeNegocio
 
 from app.acciones import registrar_acciones
 from app.cupos import registrar_cupos
-from app.modelos import Base, Evento, Sector
+from app.modelos import Base, Evento, EventoPendiente, Sector
 
 ORGANIZADOR = {"usuario_id": str(uuid.uuid4()), "rol": "organizador", "correo": "o@e.dev"}
 
@@ -21,7 +22,10 @@ async def sesiones():
 
 @pytest.fixture
 def bus(sesiones):
-    bus = BusDePrueba("eventos")
+    async def despachar():
+        await despachar_pendientes(bus, sesiones, EventoPendiente)
+
+    bus = BusDePrueba("eventos", al_terminar=despachar)
     registrar_acciones(bus, sesiones)
     registrar_cupos(bus, sesiones)
     return bus

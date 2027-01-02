@@ -4,10 +4,11 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from basedatos import sesiones_de_prueba
+from basedatos.outbox import despachar_pendientes
 from mensajeria import BusDePrueba, ErrorDeNegocio, SinRespuesta
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 
-from app.modelos import Base, Reserva
+from app.modelos import Base, EventoPendiente, Reserva
 from app.saga import registrar_saga, reparar_reservas, vencer_reservas
 
 ANA = {"usuario_id": str(uuid.uuid4()), "rol": "cliente", "correo": "ana@correo.cl"}
@@ -30,7 +31,10 @@ async def sesiones():
 
 @pytest.fixture
 def bus(sesiones):
-    bus = BusDePrueba("reservas")
+    async def despachar():
+        await despachar_pendientes(bus, sesiones, EventoPendiente)
+
+    bus = BusDePrueba("reservas", al_terminar=despachar)
     bus.respuestas[("eventos", "apartar_cupos")] = CUPOS
     registrar_saga(bus, sesiones)
     return bus
@@ -61,6 +65,31 @@ async def vencer_plazo(sesiones, reserva_id: str) -> None:
 
 def tipos(bus) -> list[str]:
     return [tipo for tipo, _ in bus.publicados]
+
+
+async def despachar_de_nuevo(bus, sesiones) -> None:
+    """Adelanta el reintento del outbox para no esperar de verdad."""
+    async with sesiones() as sesion:
+        await sesion.execute(update(EventoPendiente).values(proximo_intento_en=func.now()))
+        await sesion.commit()
+    await despachar_pendientes(bus, sesiones, EventoPendiente)
+
+
+async def pendientes(sesiones) -> list[str]:
+    async with sesiones() as sesion:
+        return list(await sesion.scalars(select(EventoPendiente.tipo)))
+
+
+async def vencer(bus, sesiones) -> int:
+    cantidad = await vencer_reservas(sesiones)
+    await despachar_pendientes(bus, sesiones, EventoPendiente)
+    return cantidad
+
+
+async def reparar(bus, sesiones) -> int:
+    cantidad = await reparar_reservas(sesiones)
+    await despachar_pendientes(bus, sesiones, EventoPendiente)
+    return cantidad
 
 
 async def test_crear_aparta_cupos_y_calcula_el_monto_con_el_precio_del_servidor(bus):
@@ -104,13 +133,14 @@ async def test_sin_cupos_cancela_sin_publicar_nada_que_liberar(bus, sesiones):
     assert reserva.estado == "CANCELADA"
 
 
-async def test_sin_respuesta_de_eventos_cancela_y_compensa_por_si_alcanzo_a_apartar(bus):
+async def test_sin_respuesta_de_eventos_cancela_y_compensa_por_si_alcanzo_a_apartar(bus, sesiones):
     bus.respuestas[("eventos", "apartar_cupos")] = SinRespuesta("eventos no respondió")
 
     with pytest.raises(ErrorDeNegocio) as error:
         await nueva_reserva(bus)
 
     assert error.value.codigo == "no_disponible"
+    await despachar_pendientes(bus, sesiones, EventoPendiente)
     assert tipos(bus) == ["reserva.cancelada"]
     assert bus.publicados[0][1]["motivo"] == "error"
     assert bus.publicados[0][1]["sector_id"] == SECTOR
@@ -163,20 +193,24 @@ async def test_no_se_puede_pagar_con_el_plazo_vencido_aunque_no_haya_corrido_el_
     assert error.value.codigo == "conflicto"
 
 
-async def test_si_publicar_el_pago_falla_la_reserva_sigue_pendiente(bus, sesiones):
+async def test_si_publicar_el_pago_falla_queda_pagando_y_se_solicita_despues(bus, sesiones):
     reserva = await nueva_reserva(bus)
+    publicar_real = bus.publicar
 
-    async def publicar_que_falla(tipo, datos):
+    async def publicar_que_falla(tipo, datos, evento_id=None):
         raise ConnectionError("RabbitMQ caído")
 
     bus.publicar = publicar_que_falla
+    await bus.llamar("pagar", {"reserva_id": reserva["id"], "resultado_simulado": "aprobar"}, ANA)
 
-    with pytest.raises(ConnectionError):
-        await bus.llamar(
-            "pagar", {"reserva_id": reserva["id"], "resultado_simulado": "aprobar"}, ANA
-        )
+    assert await estado(sesiones, reserva["id"]) == "PAGANDO"
+    assert await pendientes(sesiones) == ["pago.solicitado"]
 
-    assert await estado(sesiones, reserva["id"]) == "PENDIENTE_PAGO"
+    bus.publicar = publicar_real
+    await despachar_de_nuevo(bus, sesiones)
+
+    assert tipos(bus) == ["pago.solicitado"]
+    assert await pendientes(sesiones) == []
 
 
 async def test_pago_aprobado_confirma_y_avisa_a_entradas(bus, sesiones):
@@ -211,23 +245,23 @@ async def test_pago_rechazado_libera_los_cupos(bus, sesiones):
     assert datos["motivo"] == "rechazada"
 
 
-async def test_si_publicar_la_confirmacion_falla_el_reintento_vuelve_a_intentarlo(bus, sesiones):
+async def test_si_publicar_la_confirmacion_falla_queda_confirmada_y_sale_despues(bus, sesiones):
     reserva = await pagando(bus)
     publicar_real = bus.publicar
 
-    async def publicar_que_falla(tipo, datos):
+    async def publicar_que_falla(tipo, datos, evento_id=None):
         raise ConnectionError("RabbitMQ caído")
 
     bus.publicar = publicar_que_falla
-    with pytest.raises(ConnectionError):
-        await bus.entregar("pago.aprobado", {"reserva_id": reserva["id"]})
-    assert await estado(sesiones, reserva["id"]) == "PAGANDO"
+    await bus.entregar("pago.aprobado", {"reserva_id": reserva["id"]})
+    assert await estado(sesiones, reserva["id"]) == "CONFIRMADA"
+    assert await pendientes(sesiones) == ["reserva.confirmada"]
 
     bus.publicar = publicar_real
-    await bus.entregar("pago.aprobado", {"reserva_id": reserva["id"]})
+    await despachar_de_nuevo(bus, sesiones)
 
-    assert await estado(sesiones, reserva["id"]) == "CONFIRMADA"
     assert tipos(bus).count("reserva.confirmada") == 1
+    assert await pendientes(sesiones) == []
 
 
 async def test_vencimiento_libera_las_reservas_pendientes_con_plazo_vencido(bus, sesiones):
@@ -235,7 +269,7 @@ async def test_vencimiento_libera_las_reservas_pendientes_con_plazo_vencido(bus,
     vigente = await nueva_reserva(bus)
     await vencer_plazo(sesiones, vencida["id"])
 
-    assert await vencer_reservas(bus, sesiones) == 1
+    assert await vencer(bus, sesiones) == 1
 
     assert await estado(sesiones, vencida["id"]) == "VENCIDA"
     assert await estado(sesiones, vigente["id"]) == "PENDIENTE_PAGO"
@@ -256,7 +290,7 @@ async def test_vencimiento_recupera_reservas_abandonadas_en_creada(bus, sesiones
         sesion.add(abandonada)
         await sesion.commit()
 
-    await vencer_reservas(bus, sesiones)
+    await vencer(bus, sesiones)
 
     assert await estado(sesiones, str(abandonada.id)) == "CANCELADA"
     assert bus.publicados[-1][1]["motivo"] == "error"
@@ -266,7 +300,7 @@ async def test_una_reserva_pagando_no_vence(bus, sesiones):
     reserva = await pagando(bus)
     await vencer_plazo(sesiones, reserva["id"])
 
-    assert await vencer_reservas(bus, sesiones) == 0
+    assert await vencer(bus, sesiones) == 0
 
     assert await estado(sesiones, reserva["id"]) == "PAGANDO"
 
@@ -279,9 +313,9 @@ async def test_vencimiento_salta_la_fila_bloqueada_y_la_toma_en_la_vuelta_siguie
         await otra_transaccion.scalar(
             select(Reserva).where(Reserva.id == uuid.UUID(reserva["id"])).with_for_update()
         )
-        assert await vencer_reservas(bus, sesiones) == 0
+        assert await vencer(bus, sesiones) == 0
 
-    assert await vencer_reservas(bus, sesiones) == 1
+    assert await vencer(bus, sesiones) == 1
 
 
 async def test_vencimiento_no_toca_una_reserva_con_plazo_vigente_que_se_esta_pagando(bus, sesiones):
@@ -289,7 +323,7 @@ async def test_vencimiento_no_toca_una_reserva_con_plazo_vigente_que_se_esta_pag
 
     await asyncio.gather(
         bus.llamar("pagar", {"reserva_id": reserva["id"], "resultado_simulado": "aprobar"}, ANA),
-        vencer_reservas(bus, sesiones),
+        vencer(bus, sesiones),
     )
 
     assert await estado(sesiones, reserva["id"]) == "PAGANDO"
@@ -309,7 +343,7 @@ async def test_reparacion_reenvia_el_pago_de_una_reserva_atascada_con_su_resulta
     await envejecer(sesiones, reserva["id"])
     bus.publicados.clear()
 
-    assert await reparar_reservas(bus, sesiones) == 1
+    assert await reparar(bus, sesiones) == 1
 
     tipo, datos = bus.publicados[-1]
     assert tipo == "pago.solicitado"
@@ -320,11 +354,11 @@ async def test_reparacion_reenvia_el_pago_de_una_reserva_atascada_con_su_resulta
 async def test_reparacion_espera_el_margen_y_no_reenvia_en_cada_vuelta(bus, sesiones):
     reserva = await pagando(bus)
 
-    assert await reparar_reservas(bus, sesiones) == 0
+    assert await reparar(bus, sesiones) == 0
 
     await envejecer(sesiones, reserva["id"])
-    assert await reparar_reservas(bus, sesiones) == 1
-    assert await reparar_reservas(bus, sesiones) == 0
+    assert await reparar(bus, sesiones) == 1
+    assert await reparar(bus, sesiones) == 0
 
 
 async def test_reparacion_reenvia_la_confirmacion_hasta_que_se_emitan_las_entradas(bus, sesiones):
@@ -332,12 +366,12 @@ async def test_reparacion_reenvia_la_confirmacion_hasta_que_se_emitan_las_entrad
     await bus.entregar("pago.aprobado", {"reserva_id": reserva["id"]})
     await envejecer(sesiones, reserva["id"])
 
-    assert await reparar_reservas(bus, sesiones) == 1
+    assert await reparar(bus, sesiones) == 1
     assert bus.publicados[-1][0] == "reserva.confirmada"
 
     await envejecer(sesiones, reserva["id"])
     await bus.entregar("entradas.emitidas", {"reserva_id": reserva["id"]})
-    assert await reparar_reservas(bus, sesiones) == 0
+    assert await reparar(bus, sesiones) == 0
 
 
 async def test_error_interno_al_apartar_cancela_y_compensa(bus, sesiones):
@@ -347,6 +381,7 @@ async def test_error_interno_al_apartar_cancela_y_compensa(bus, sesiones):
         await nueva_reserva(bus)
 
     assert error.value.codigo == "no_disponible"
+    await despachar_pendientes(bus, sesiones, EventoPendiente)
     assert tipos(bus) == ["reserva.cancelada"]
 
 
@@ -368,11 +403,11 @@ async def test_listar_mias_solo_trae_las_propias(bus):
     assert len(reservas) == 1
 
 
-async def test_pago_que_llega_antes_del_commit_de_pagar_no_se_pierde(bus, sesiones):
+async def test_pago_que_llega_con_la_fila_sin_confirmar_no_se_pierde(bus, sesiones):
     reserva = await nueva_reserva(bus)
     reserva_id = uuid.UUID(reserva["id"])
 
-    # Simula a pagar(): cambió el estado y publicó, pero su transacción sigue abierta.
+    # Otra transacción pasó la reserva a PAGANDO y todavía no confirma: la entrega debe esperarla.
     async with sesiones() as transaccion_de_pagar:
         await transaccion_de_pagar.execute(
             update(Reserva).where(Reserva.id == reserva_id).values(estado="PAGANDO")
@@ -392,7 +427,7 @@ async def test_reparacion_reenvia_la_cancelacion_hasta_que_eventos_confirme(bus,
     await bus.entregar("pago.rechazado", {"reserva_id": reserva["id"]})
     await envejecer(sesiones, reserva["id"])
 
-    assert await reparar_reservas(bus, sesiones) == 1
+    assert await reparar(bus, sesiones) == 1
     tipo, datos = bus.publicados[-1]
     assert tipo == "reserva.cancelada"
     assert datos["motivo"] == "reintento"
@@ -400,7 +435,7 @@ async def test_reparacion_reenvia_la_cancelacion_hasta_que_eventos_confirme(bus,
 
     await envejecer(sesiones, reserva["id"])
     await bus.entregar("cupos.liberados", {"reserva_id": reserva["id"]})
-    assert await reparar_reservas(bus, sesiones) == 0
+    assert await reparar(bus, sesiones) == 0
 
 
 async def test_cancelar_por_falta_de_cupos_no_deja_nada_por_liberar(bus, sesiones):
@@ -414,7 +449,7 @@ async def test_cancelar_por_falta_de_cupos_no_deja_nada_por_liberar(bus, sesione
         reserva.transicion_en = datetime.now(UTC) - timedelta(minutes=5)
         await sesion.commit()
 
-    assert await reparar_reservas(bus, sesiones) == 0
+    assert await reparar(bus, sesiones) == 0
 
 
 async def test_un_cliente_no_puede_acumular_reservas_sin_pagar(bus):

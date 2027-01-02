@@ -2,8 +2,10 @@ import asyncio
 import os
 
 from basedatos import crear_motor, crear_sesiones
+from basedatos.outbox import tarea_de_outbox
 from mensajeria import Bus, ejecutar_servicio
 
+from app.modelos import EventoPendiente
 from app.saga import registrar_saga, tarea_de_reparacion, tarea_de_vencimiento
 
 
@@ -14,8 +16,9 @@ async def main() -> None:
     await ejecutar_servicio(
         bus,
         [
-            lambda: tarea_de_vencimiento(bus, sesiones),
-            lambda: tarea_de_reparacion(bus, sesiones),
+            lambda: tarea_de_vencimiento(sesiones),
+            lambda: tarea_de_reparacion(sesiones),
+            lambda: tarea_de_outbox(bus, sesiones, EventoPendiente),
         ],
     )
 
