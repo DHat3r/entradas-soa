@@ -13,8 +13,9 @@ Este documento es el contrato: si un mensaje cambia, se cambia primero aquí.
 | `reservas` | Reservas y coordinación de la saga de compra | `reservas` |
 | `pagos` | Pago simulado | `pagos` |
 | `entradas` | Emisión de entradas con QR firmado y validación en la puerta | `entradas` |
-| `notificaciones` | Correo con las entradas | `notificaciones` |
+| `notificaciones` | Correos: las entradas compradas y los avisos de registro | `notificaciones` |
 | `frontend` | App React con dos sistemas: clientes (`/`) e interno (`/interno`) | ninguno |
+| `redis` | Contadores de intentos de login y registro del `gateway`. No guarda nada más ni publica puerto | ninguno |
 
 Hay una sola instancia de PostgreSQL, pero cada servicio usa solo su esquema: ninguno lee las
 tablas de otro. Si necesita un dato ajeno, lo pide por mensaje o guarda una copia al recibirlo.
@@ -23,7 +24,7 @@ tablas de otro. Si necesita un dato ajeno, lo pide por mensaje o guarda una copi
 
 | Rol | Cómo se crea | Puede |
 |---|---|---|
-| `cliente` | Registro público | Comprar y ver sus entradas |
+| `cliente` | Registro público, confirmado por correo | Comprar y ver sus entradas |
 | `organizador` | Seed | Crear y publicar eventos, ver sus ventas y validar entradas |
 | `validador` | Seed | Solo validar entradas en la puerta de los eventos que tiene asignados |
 
@@ -111,7 +112,8 @@ después de corregir la causa. `descartar` los borra para siempre.
 
 | Servicio | Acción | Quién | Datos | Devuelve |
 |---|---|---|---|---|
-| auth | `registrar` | público | `nombre, correo, password` | usuario |
+| auth | `registrar` | público | `nombre, correo, password` | nada: responde igual si el correo existe o no |
+| auth | `confirmar` | público | `token` | usuario |
 | auth | `login` | público | `correo, password` | `token`, usuario |
 | auth | `buscar_validador` | organizador (la pide `entradas`) | `correo` | usuario |
 | eventos | `listar_publicados` | público | | eventos con sectores |
@@ -130,6 +132,31 @@ después de corregir la causa. `descartar` los borra para siempre.
 | entradas | `quitar_validador` | organizador que asignó | `evento_id, validador_id` | |
 | entradas | `listar_validadores` | organizador que asignó | `evento_id` | validadores |
 | entradas | `mis_puertas` | validador | | `evento_id, nombre, lugar, fecha, emitidas, ingresaron` |
+
+### Rutas HTTP de la sesión
+
+| Método y ruta | Acción |
+|---|---|
+| `POST /api/auth/registro` con `{nombre, correo, password}` (202) | `registrar` |
+| `POST /api/auth/confirmar` con `{token}` (200) | `confirmar` |
+| `POST /api/auth/login` con `{correo, password}` | `login` |
+
+El registro responde siempre `{"mensaje": "Te enviamos un correo para continuar"}`, salvo 422 por datos
+inválidos o 429 por demasiados intentos.
+
+### Registro con confirmación
+
+1. `registrar` guarda la solicitud con su contraseña ya cifrada y el hash de un token. La cuenta todavía
+   no existe.
+2. Si el correo es nuevo, publica `cuenta.por_confirmar` y `notificaciones` envía el enlace
+   `{URL_PUBLICA}/confirmar#TOKEN`. Si ya tenía cuenta, publica `cuenta.repetida` y el correo lleva a
+   `/ingresar`.
+3. La web confirma solo al pulsar un botón, porque los antivirus de correo abren los enlaces solos.
+4. `confirmar` crea el usuario con rol `cliente` y borra las solicitudes de ese correo. No inicia sesión.
+   Si el enlace venció o ya se usó, responde `no_encontrado`.
+
+El enlace vence en 24 horas y cada dirección recibe como máximo 3 correos por hora. Cada solicitud guarda
+su propia contraseña: el enlace activa la que se escribió al pedirlo.
 
 ### Rutas HTTP de la puerta
 
@@ -212,6 +239,8 @@ reenvía el correo y `eventos` no libera dos veces.
 
 | Tipo | Publica | Consume | Datos |
 |---|---|---|---|
+| `cuenta.por_confirmar` | auth | notificaciones | `correo, token` |
+| `cuenta.repetida` | auth | notificaciones | `correo` |
 | `pago.solicitado` | reservas | pagos | `reserva_id, monto_clp, resultado_simulado` |
 | `pago.aprobado` | pagos | reservas | `reserva_id, pago_id` |
 | `pago.rechazado` | pagos | reservas | `reserva_id, pago_id` |
@@ -261,6 +290,31 @@ firma HMAC, así que un código inventado o alterado se rechaza sin ir a la base
 
 **Sin datos de tarjeta.** El pago es simulado y solo recibe `aprobar` o `rechazar`.
 
+## Límite de intentos
+
+El `gateway` cuenta por IP y por separado el login y el registro. La cuenta vive en Redis: la comparten
+las instancias y no se pierde al reiniciar el `gateway`. Si Redis no responde, cada instancia sigue con un
+límite en memoria.
+
+| Límite | Valor | Dónde |
+|---|---|---|
+| Intentos de login | 5 por minuto por IP | `gateway`, Redis |
+| Solicitudes de registro | 5 por minuto por IP | `gateway`, Redis |
+| Correos de registro | 3 por hora por dirección | `auth`, PostgreSQL |
+| Vigencia del enlace | 24 horas | `auth`, PostgreSQL |
+
+## Decisiones del registro y los límites
+
+- **Respuesta única en el registro:** no revela qué correos tienen cuenta. Lo que cambia es el correo que
+  llega, y eso solo lo ve el dueño.
+- **El usuario se crea al confirmar:** nadie ocupa un correo que no puede leer.
+- **Token tras el `#`:** el navegador no lo envía al servidor, así que no queda en los logs. En la base se
+  guarda solo su hash.
+- **Correos sin el nombre:** lo escribe quien se registra y serviría para mandar texto ajeno en nombre de
+  Taquilla.
+- **Respaldo en memoria:** bloquear a todos dejaría el sitio sin login, y dejar pasar a todos permitiría
+  probar contraseñas.
+
 ## Sesión
 
 El gateway guarda el JWT en una cookie `httpOnly` con `SameSite=Strict`: JavaScript no puede leerla
@@ -278,10 +332,10 @@ origen porque nginx hace de proxy de `/api`.
 - **Los fallidos se revisan a mano.** No hay alerta cuando llega uno: hay que correr `listar` o mirar
   la cola en el panel de RabbitMQ. La reparación recupera el pago, la emisión y la liberación de cupos;
   un `entradas.emitidas` fallido deja el correo sin enviar hasta que se reenvíe.
-- **Límite de intentos de login y registro en memoria.** Vale por instancia del gateway y se reinicia
-  con ella.
-- **El registro revela qué correos existen.** Responde 409 si el correo ya está; el login sí responde
-  igual en ambos casos.
+- **Se puede frenar el registro de otra persona.** Quien pida 3 registros con un correo ajeno impide que
+  su dueño reciba otro enlace durante una hora.
+- **El token de confirmación viaja en el evento.** Pasa por RabbitMQ y queda en `eventos_pendientes` hasta
+  que se publica.
 - **Pago simulado.** No hay pasarela real ni reembolsos.
 - **Las cuentas de validador solo se crean por seed.** El organizador asigna cuentas que ya existen.
 - **Las copias de la asignación no se actualizan.** Hoy un evento no se edita; si se pudiera, habría que

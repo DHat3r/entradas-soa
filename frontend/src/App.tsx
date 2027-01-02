@@ -1,5 +1,5 @@
 import { BrowserRouter, Route, Routes } from "react-router-dom";
-import { IngresarPage, RegistroPage } from "./clientes/AccesoPages";
+import { ConfirmarPage, IngresarPage, RegistroPage } from "./clientes/AccesoPages";
 import { CompraPage } from "./clientes/CompraPage";
 import { EventoPage } from "./clientes/EventoPage";
 import { EventosPage } from "./clientes/EventosPage";
@@ -31,6 +31,7 @@ export function App() {
               <Route path="eventos/:id" element={<EventoPage />} />
               <Route path="ingresar" element={<IngresarPage />} />
               <Route path="registro" element={<RegistroPage />} />
+              <Route path="confirmar" element={<ConfirmarPage />} />
               <Route
                 path="reservas/:id"
                 element={

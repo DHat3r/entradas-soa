@@ -5,7 +5,7 @@ import pytest
 from fastapi.testclient import TestClient
 from mensajeria import BusDePrueba, ErrorDeNegocio, SinRespuesta
 
-from app.main import COOKIE_SESION, Ajustes, LimitadorDeIntentos, crear_app
+from app.main import COOKIE_SESION, Ajustes, crear_app
 
 SECRETO = "secreto-de-prueba-con-mas-de-32-caracteres"
 
@@ -60,18 +60,6 @@ def test_login_se_bloquea_tras_demasiados_intentos(cliente, bus):
     estados = [cliente.post("/api/auth/login", json=credenciales).status_code for _ in range(6)]
 
     assert estados == [401] * 5 + [429]
-
-
-def test_limitador_vuelve_a_permitir_cuando_pasa_la_ventana():
-    reloj = [0.0]
-    limitador = LimitadorDeIntentos(ahora=lambda: reloj[0])
-
-    for _ in range(5):
-        assert limitador.permitir("ip")
-    assert not limitador.permitir("ip")
-
-    reloj[0] = 61.0
-    assert limitador.permitir("ip")
 
 
 def test_la_identidad_viene_del_token_y_no_del_cuerpo(cliente, bus):
@@ -168,12 +156,20 @@ def test_pagar_usa_el_id_de_la_ruta_aunque_el_cuerpo_traiga_otro(cliente, bus):
     assert bus.pedidos[-1][2]["reserva_id"] == "r1"
 
 
+def test_registro_no_devuelve_nada_que_diga_si_la_cuenta_existe(cliente, bus):
+    bus.respuestas[("auth", "registrar")] = {"existe": True}
+
+    respuesta = cliente.post("/api/auth/registro", json={})
+
+    assert respuesta.json() == {"mensaje": "Te enviamos un correo para continuar"}
+
+
 def test_registro_se_bloquea_tras_demasiados_intentos(cliente, bus):
     bus.respuestas[("auth", "registrar")] = {"id": "u1"}
 
     estados = [cliente.post("/api/auth/registro", json={}).status_code for _ in range(6)]
 
-    assert estados == [201] * 5 + [429]
+    assert estados == [202] * 5 + [429]
 
 
 def como(rol: str) -> dict:

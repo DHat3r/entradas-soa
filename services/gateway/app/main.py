@@ -1,8 +1,6 @@
 """Única puerta HTTP. Lee la sesión, traduce a mensajes y deja las reglas a cada servicio."""
 
 import os
-import time
-from collections import defaultdict
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 
@@ -10,11 +8,12 @@ import jwt
 from fastapi import Body, Depends, FastAPI, Request, Response
 from fastapi.responses import JSONResponse
 from mensajeria import Bus, ErrorDeNegocio, SinRespuesta, avisar_si_secreto_de_ejemplo
+from redis.asyncio import Redis
+
+from app.limites import LimitadorEnMemoria, LimitadorEnRedis, conectar_redis
 
 COOKIE_SESION = "sesion"
 DURACION_COOKIE_SEGUNDOS = 8 * 60 * 60
-MAX_INTENTOS = 5
-VENTANA_SEGUNDOS = 60
 
 HTTP_POR_CODIGO = {
     "validacion": 422,
@@ -30,23 +29,6 @@ HTTP_POR_CODIGO = {
 class Ajustes:
     jwt_secret: str
     cookie_secure: bool = True
-
-
-class LimitadorDeIntentos:
-    """Ventana deslizante por IP. Vive en memoria: vale por instancia del gateway."""
-
-    def __init__(self, ahora=time.monotonic) -> None:
-        self._ahora = ahora
-        self._intentos: dict[str, list[float]] = defaultdict(list)
-
-    def permitir(self, ip: str) -> bool:
-        limite = self._ahora() - VENTANA_SEGUNDOS
-        recientes = [t for t in self._intentos[ip] if t > limite]
-        permitido = len(recientes) < MAX_INTENTOS
-        if permitido:
-            recientes.append(self._ahora())
-        self._intentos[ip] = recientes
-        return permitido
 
 
 def ip_de(request: Request) -> str:
@@ -79,7 +61,9 @@ def leer_identidad(request: Request, jwt_secret: str) -> dict | None:
     }
 
 
-def crear_app(bus, ajustes: Ajustes, conectar_bus: bool = True) -> FastAPI:
+def crear_app(
+    bus, ajustes: Ajustes, conectar_bus: bool = True, redis: Redis | None = None
+) -> FastAPI:
     @asynccontextmanager
     async def ciclo_de_vida(app: FastAPI):
         if conectar_bus:
@@ -87,6 +71,8 @@ def crear_app(bus, ajustes: Ajustes, conectar_bus: bool = True) -> FastAPI:
         yield
         if conectar_bus:
             await bus.cerrar()
+        if redis:
+            await redis.aclose()
 
     app = FastAPI(
         title="Entradas SOA",
@@ -95,8 +81,12 @@ def crear_app(bus, ajustes: Ajustes, conectar_bus: bool = True) -> FastAPI:
         docs_url="/api/docs",
         openapi_url="/api/openapi.json",
     )
-    limitador_login = LimitadorDeIntentos()
-    limitador_registro = LimitadorDeIntentos()
+    if redis:
+        limitador_login = LimitadorEnRedis(redis, "login")
+        limitador_registro = LimitadorEnRedis(redis, "registro")
+    else:
+        limitador_login = LimitadorEnMemoria()
+        limitador_registro = LimitadorEnMemoria()
 
     @app.exception_handler(ErrorDeNegocio)
     async def error_de_negocio(request: Request, error: ErrorDeNegocio) -> JSONResponse:
@@ -118,15 +108,21 @@ def crear_app(bus, ajustes: Ajustes, conectar_bus: bool = True) -> FastAPI:
         return {"estado": "ok"}
 
     # ── Sesión ───────────────────────────────────────────────────────────────
-    @app.post("/api/auth/registro", status_code=201)
+    @app.post("/api/auth/registro", status_code=202)
     async def registro(request: Request, datos: dict = Body(...)):
-        if not limitador_registro.permitir(ip_de(request)):
+        if not await limitador_registro.permitir(ip_de(request)):
             return demasiados_intentos()
-        return await bus.pedir("auth", "registrar", datos)
+        await bus.pedir("auth", "registrar", datos)
+        # Igual para un correo nuevo y uno repetido: así no revela quién tiene cuenta.
+        return {"mensaje": "Te enviamos un correo para continuar"}
+
+    @app.post("/api/auth/confirmar")
+    async def confirmar(datos: dict = Body(...)):
+        return await bus.pedir("auth", "confirmar", datos)
 
     @app.post("/api/auth/login")
     async def login(request: Request, response: Response, datos: dict = Body(...)):
-        if not limitador_login.permitir(ip_de(request)):
+        if not await limitador_login.permitir(ip_de(request)):
             return demasiados_intentos()
         resultado = await bus.pedir("auth", "login", datos)
         response.set_cookie(
@@ -234,4 +230,8 @@ def crear_app_de_produccion() -> FastAPI:
         jwt_secret=jwt_secret,
         cookie_secure=os.getenv("COOKIE_SECURE", "true").lower() == "true",
     )
-    return crear_app(Bus(os.environ["RABBITMQ_URL"], "gateway"), ajustes)
+    return crear_app(
+        Bus(os.environ["RABBITMQ_URL"], "gateway"),
+        ajustes,
+        redis=conectar_redis(os.environ["REDIS_URL"]),
+    )

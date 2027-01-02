@@ -1,11 +1,14 @@
+from datetime import timedelta
+
 import jwt
 import pytest
 from basedatos import sesiones_de_prueba
+from basedatos.outbox import despachar_pendientes
 from mensajeria import BusDePrueba, ErrorDeNegocio
-from sqlalchemy import select
+from sqlalchemy import func, select, update
 
-from app.acciones import registrar_acciones, sembrar_internos
-from app.modelos import Base, Usuario
+from app.acciones import MAX_CORREOS_POR_HORA, registrar_acciones, sembrar_internos
+from app.modelos import Base, EventoPendiente, RegistroPendiente, Usuario
 
 SECRETO = "secreto-de-prueba-con-mas-de-32-caracteres"
 ANA = {"nombre": "Ana Pérez", "correo": "Ana@Correo.cl", "password": "Clave1234"}
@@ -19,13 +22,34 @@ async def sesiones():
 
 @pytest.fixture
 def bus(sesiones):
-    bus = BusDePrueba("auth")
+    async def despachar():
+        await despachar_pendientes(bus, sesiones, EventoPendiente)
+
+    bus = BusDePrueba("auth", al_terminar=despachar)
     registrar_acciones(bus, sesiones, SECRETO)
     return bus
 
 
-async def test_registro_crea_un_cliente_con_correo_normalizado(bus):
-    usuario = await bus.llamar("registrar", ANA)
+async def pedir_registro(bus, **cambios) -> str:
+    """Registra y devuelve el token que le llegaría al dueño del correo."""
+    await bus.llamar("registrar", {**ANA, **cambios})
+    tipo, datos = bus.publicados[-1]
+    assert tipo == "cuenta.por_confirmar"
+    return datos["token"]
+
+
+async def crear_cuenta(bus, **cambios) -> dict:
+    return await bus.llamar("confirmar", {"token": await pedir_registro(bus, **cambios)})
+
+
+async def falla(bus, accion: str, datos: dict) -> str:
+    with pytest.raises(ErrorDeNegocio) as error:
+        await bus.llamar(accion, datos)
+    return error.value.codigo
+
+
+async def test_confirmar_crea_un_cliente_con_correo_normalizado(bus):
+    usuario = await crear_cuenta(bus)
 
     assert usuario["rol"] == "cliente"
     assert usuario["correo"] == "ana@correo.cl"
@@ -33,28 +57,88 @@ async def test_registro_crea_un_cliente_con_correo_normalizado(bus):
 
 
 async def test_registro_ignora_un_rol_enviado_por_el_cliente(bus):
-    usuario = await bus.llamar("registrar", {**ANA, "rol": "organizador"})
-
-    assert usuario["rol"] == "cliente"
+    assert (await crear_cuenta(bus, rol="organizador"))["rol"] == "cliente"
 
 
-async def test_la_contrasena_no_se_guarda_en_texto_plano(bus, sesiones):
-    await bus.llamar("registrar", ANA)
+async def test_ni_la_contrasena_ni_el_token_se_guardan_en_texto_plano(bus, sesiones):
+    token = await pedir_registro(bus)
 
     async with sesiones() as sesion:
-        guardado = await sesion.scalar(select(Usuario.password_hash))
+        pendiente = await sesion.scalar(select(RegistroPendiente))
 
-    assert ANA["password"] not in guardado
-    assert guardado.startswith("$argon2")
+    assert pendiente.password_hash.startswith("$argon2")
+    assert token not in pendiente.token_hash
 
 
-async def test_correo_repetido_da_conflicto_sin_importar_mayusculas(bus):
-    await bus.llamar("registrar", ANA)
+async def test_sin_confirmar_no_hay_cuenta(bus):
+    await pedir_registro(bus)
 
-    with pytest.raises(ErrorDeNegocio) as error:
-        await bus.llamar("registrar", {**ANA, "correo": "ana@correo.cl"})
+    assert await falla(bus, "login", {k: ANA[k] for k in ("correo", "password")}) == "no_autorizado"
 
-    assert error.value.codigo == "conflicto"
+
+async def test_registrar_un_correo_con_cuenta_responde_igual_y_no_la_cambia(bus):
+    nueva = await bus.llamar("registrar", ANA)
+    await bus.llamar("confirmar", {"token": bus.publicados[-1][1]["token"]})
+
+    repetida = await bus.llamar(
+        "registrar", {**ANA, "correo": "ana@correo.cl", "password": "OtraClave99"}
+    )
+
+    assert repetida == nueva
+    # El aviso va solo al dueño del correo, y sin token: no hay nada que confirmar.
+    assert bus.publicados[-1] == ("cuenta.repetida", {"correo": "ana@correo.cl"})
+    await bus.llamar("login", {"correo": "ana@correo.cl", "password": ANA["password"]})
+
+
+async def test_otra_persona_no_puede_cambiar_la_clave_de_un_registro_sin_confirmar(bus):
+    token_de_ana = await pedir_registro(bus)
+    token_ajeno = await pedir_registro(bus, password="ClaveIntrusa1")
+
+    await bus.llamar("confirmar", {"token": token_de_ana})
+
+    await bus.llamar("login", {"correo": ANA["correo"], "password": ANA["password"]})
+    intrusa = {"correo": ANA["correo"], "password": "ClaveIntrusa1"}
+    assert await falla(bus, "login", intrusa) == "no_autorizado"
+    assert await falla(bus, "confirmar", {"token": token_ajeno}) == "no_encontrado"
+
+
+async def test_un_enlace_sirve_una_sola_vez(bus):
+    token = await pedir_registro(bus)
+    await bus.llamar("confirmar", {"token": token})
+
+    assert await falla(bus, "confirmar", {"token": token}) == "no_encontrado"
+
+
+async def test_un_enlace_vencido_no_crea_la_cuenta_y_el_registro_se_borra(bus, sesiones):
+    token = await pedir_registro(bus)
+    async with sesiones() as sesion:
+        await sesion.execute(
+            update(RegistroPendiente).values(creado_en=func.now() - timedelta(hours=25))
+        )
+        await sesion.commit()
+
+    assert await falla(bus, "confirmar", {"token": token}) == "no_encontrado"
+
+    await pedir_registro(bus, correo="otra@correo.cl")
+    async with sesiones() as sesion:
+        assert (await sesion.scalars(select(RegistroPendiente.correo))).all() == ["otra@correo.cl"]
+
+
+@pytest.mark.parametrize("con_cuenta", [False, True])
+async def test_no_se_puede_llenar_de_correos_a_otra_persona(bus, con_cuenta):
+    if con_cuenta:
+        await crear_cuenta(bus)
+    bus.publicados.clear()
+
+    for _ in range(MAX_CORREOS_POR_HORA + 2):
+        assert await bus.llamar("registrar", ANA) is None
+
+    assert len(bus.publicados) == MAX_CORREOS_POR_HORA
+
+
+async def test_un_token_inventado_no_confirma_nada(bus):
+    assert await falla(bus, "confirmar", {"token": "inventado"}) == "no_encontrado"
+    assert await falla(bus, "confirmar", {"token": ""}) == "validacion"
 
 
 @pytest.mark.parametrize(
@@ -69,7 +153,7 @@ async def test_registro_rechaza_datos_invalidos(bus, cambio):
 
 
 async def test_login_devuelve_un_token_con_la_identidad(bus):
-    creado = await bus.llamar("registrar", ANA)
+    creado = await crear_cuenta(bus)
 
     respuesta = await bus.llamar("login", {"correo": "ana@correo.cl", "password": ANA["password"]})
 
@@ -89,7 +173,7 @@ async def test_login_devuelve_un_token_con_la_identidad(bus):
 async def test_login_falla_con_el_mismo_mensaje_si_la_clave_o_el_correo_son_malos(
     bus, credenciales
 ):
-    await bus.llamar("registrar", ANA)
+    await crear_cuenta(bus)
 
     with pytest.raises(ErrorDeNegocio) as error:
         await bus.llamar("login", credenciales)
@@ -128,7 +212,7 @@ async def test_buscar_validador_ignora_mayusculas_y_no_expone_el_hash(sesiones, 
 
 @pytest.mark.parametrize("correo", ["nadie@correo.cl", "ana@correo.cl"])
 async def test_buscar_validador_no_distingue_un_cliente_de_un_correo_inexistente(bus, correo):
-    await bus.llamar("registrar", ANA)
+    await crear_cuenta(bus)
 
     with pytest.raises(ErrorDeNegocio) as error:
         await bus.llamar("buscar_validador", {"correo": correo}, ORGANIZADOR)

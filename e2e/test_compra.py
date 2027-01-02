@@ -5,6 +5,7 @@ Va por nginx, igual que un navegador, y comprueba que el correo llegue a Mailpit
 
 import asyncio
 import os
+import re
 import time
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -40,6 +41,36 @@ def registrar(datos: dict) -> httpx.Response:
         return enviar_con_limite(cliente, "/auth/registro", datos)
 
 
+def correos_para(destinatario: str, asunto: str) -> list[dict]:
+    busqueda = httpx.get(
+        f"{MAILPIT}/api/v1/search", params={"query": f"to:{destinatario}"}, timeout=15
+    ).json()
+    return [m for m in busqueda["messages"] if asunto in m["Subject"]]
+
+
+def detalle_de(correo: dict) -> dict:
+    return httpx.get(f"{MAILPIT}/api/v1/message/{correo['ID']}", timeout=15).json()
+
+
+def confirmar_desde_el_correo(destinatario: str) -> httpx.Response:
+    """Saca el token del correo de confirmación y confirma la cuenta."""
+    correo = esperar(
+        lambda: correos_para(destinatario, "Confirma tu cuenta de Taquilla"),
+        "recibir el correo de confirmación",
+    )[0]
+    token = re.search(r"/confirmar#([\w-]+)", detalle_de(correo)["Text"]).group(1)
+    confirmacion = httpx.post(f"{WEB}/api/auth/confirmar", json={"token": token}, timeout=15)
+    assert confirmacion.status_code == 200, confirmacion.text
+    return confirmacion
+
+
+def crear_cuenta(datos: dict) -> httpx.Response:
+    """Registra y confirma. Devuelve la respuesta de confirmar."""
+    registro = registrar(datos)
+    assert registro.status_code == 202, registro.text
+    return confirmar_desde_el_correo(datos["correo"])
+
+
 @pytest.fixture(scope="module")
 def organizador():
     return ingresar("organizador@entradas.dev", PASSWORD_SEED)
@@ -58,7 +89,7 @@ def correo_cliente():
 @pytest.fixture(scope="module")
 def comprador(correo_cliente):
     datos = {"nombre": "Prueba E2E", "correo": correo_cliente, "password": "Clave1234"}
-    assert registrar(datos).status_code == 201
+    crear_cuenta(datos)
     return ingresar(correo_cliente, "Clave1234")
 
 
@@ -126,14 +157,8 @@ def test_compra_aprobada_emite_entradas_envia_correo_y_el_qr_entra_una_vez(
     entradas = esperar(lambda: entradas_de(comprador, evento), "emitir las entradas")
     assert len(entradas) == 2
 
-    def buscar_correo():
-        busqueda = httpx.get(
-            f"{MAILPIT}/api/v1/search", params={"query": f"to:{correo_cliente}"}, timeout=15
-        ).json()
-        return [m for m in busqueda["messages"] if evento["nombre"] in m["Subject"]]
-
-    correo = esperar(buscar_correo, "recibir el correo")[0]
-    detalle = httpx.get(f"{MAILPIT}/api/v1/message/{correo['ID']}", timeout=15).json()
+    correo = esperar(lambda: correos_para(correo_cliente, evento["nombre"]), "recibir el correo")[0]
+    detalle = detalle_de(correo)
     assert [a["ContentType"] for a in detalle["Attachments"]] == ["image/png", "image/png"]
 
     codigo = entradas[0]["codigo"]
@@ -165,7 +190,7 @@ def crear_compradores(cantidad: int) -> list[httpx.Client]:
     for _ in range(cantidad):
         correo = f"e2e-{uuid.uuid4().hex[:8]}@correo.cl"
         datos = {"nombre": "Prueba E2E", "correo": correo, "password": "Clave1234"}
-        assert registrar(datos).status_code == 201
+        crear_cuenta(datos)
         compradores.append(ingresar(correo, "Clave1234"))
     return compradores
 
@@ -218,8 +243,38 @@ def test_sin_sesion_no_se_puede_comprar():
 
 def test_el_registro_publico_no_permite_elegir_rol():
     correo = f"e2e-{uuid.uuid4().hex[:8]}@correo.cl"
-    respuesta = registrar(
+    respuesta = crear_cuenta(
         {"nombre": "Colada", "correo": correo, "password": "Clave1234", "rol": "organizador"}
     )
 
     assert respuesta.json()["rol"] == "cliente"
+
+
+def test_registrar_un_correo_con_cuenta_responde_igual_y_avisa_por_correo():
+    correo = f"e2e-{uuid.uuid4().hex[:8]}@correo.cl"
+    datos = {"nombre": "Repetida", "correo": correo, "password": "Clave1234"}
+    primera = registrar(datos)
+    confirmar_desde_el_correo(correo)
+
+    segunda = registrar(datos)
+
+    assert (segunda.status_code, segunda.json()) == (primera.status_code, primera.json())
+    esperar(
+        lambda: correos_para(correo, "Ya tienes una cuenta en Taquilla"),
+        "recibir el aviso de cuenta repetida",
+    )
+
+
+def test_sin_confirmar_no_se_puede_ingresar():
+    correo = f"e2e-{uuid.uuid4().hex[:8]}@correo.cl"
+    assert (
+        registrar({"nombre": "Pendiente", "correo": correo, "password": "Clave1234"}).status_code
+        == 202
+    )
+
+    with httpx.Client(base_url=f"{WEB}/api", timeout=15) as cliente:
+        respuesta = enviar_con_limite(
+            cliente, "/auth/login", {"correo": correo, "password": "Clave1234"}
+        )
+
+    assert respuesta.status_code == 401, respuesta.text

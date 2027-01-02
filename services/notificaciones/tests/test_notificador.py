@@ -11,6 +11,7 @@ from app.modelos import Base, CorreoEnviado
 from app.notificador import registrar_notificador
 
 REMITENTE = "entradas@entradas.local"
+URL = "https://taquilla.test"
 PNG = b"\x89PNG\r\n\x1a\n"
 
 
@@ -53,7 +54,7 @@ def enviador():
 @pytest.fixture
 def bus(sesiones, enviador):
     bus = BusDePrueba("notificaciones")
-    registrar_notificador(bus, sesiones, enviador, REMITENTE)
+    registrar_notificador(bus, sesiones, enviador, REMITENTE, URL)
     return bus
 
 
@@ -136,3 +137,25 @@ async def test_copias_simultaneas_del_evento_envian_un_solo_correo(bus, enviador
     await asyncio.gather(*(bus.entregar("entradas.emitidas", datos) for _ in range(5)))
 
     assert len(enviador.enviados) == 1
+
+
+def textos(mensaje) -> list[str]:
+    return [parte.get_content() for parte in mensaje.walk() if not parte.is_multipart()]
+
+
+async def test_el_correo_de_confirmacion_lleva_el_enlace_con_el_token(bus, enviador):
+    await bus.entregar("cuenta.por_confirmar", {"correo": "ana@correo.cl", "token": "abc-123"})
+
+    [mensaje] = enviador.enviados
+    assert mensaje["To"] == "ana@correo.cl"
+    assert all(f"{URL}/confirmar#abc-123" in texto for texto in textos(mensaje))
+
+
+async def test_el_aviso_de_cuenta_repetida_no_lleva_enlace_de_confirmacion(bus, enviador):
+    await bus.entregar("cuenta.repetida", {"correo": "ana@correo.cl"})
+
+    [mensaje] = enviador.enviados
+    assert mensaje["To"] == "ana@correo.cl"
+    for texto in textos(mensaje):
+        assert f"{URL}/ingresar" in texto
+        assert "confirmar#" not in texto

@@ -120,6 +120,7 @@ export const api = {
     pedir<unknown>("/auth/login", { datos: { correo, password } }),
   registrar: (nombre: string, correo: string, password: string) =>
     pedir<unknown>("/auth/registro", { datos: { nombre, correo, password } }),
+  confirmar: (token: string) => pedir<unknown>("/auth/confirmar", { datos: { token } }),
   salir: () => pedir<void>("/auth/logout", { metodo: "POST" }),
 
   eventos: () => pedir<Evento[]>("/eventos"),
