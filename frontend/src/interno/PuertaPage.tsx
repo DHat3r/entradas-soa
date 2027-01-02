@@ -4,6 +4,8 @@ import { fechaLarga } from "../lib/formato";
 import { useSesion } from "../lib/sesion";
 import { useCarga } from "../lib/useCarga";
 import { panelDeError, panelDeResultado, puertaElegida, type Panel } from "./boletos";
+import { FiltroDeLecturas, sePuedeReintentar } from "./camara";
+import { CamaraQR } from "./CamaraQR";
 import { Barra } from "./EventosInternoPage";
 
 /** El organizador escanea directo; el validador primero elige cuál de sus eventos controla. */
@@ -125,27 +127,46 @@ function Escaner({
   const [codigo, setCodigo] = useState("");
   const [panel, setPanel] = useState<Panel | null>(null);
 
-  async function validar(formulario: FormEvent) {
+  const [filtro] = useState(() => new FiltroDeLecturas());
+  const estado = useRef<HTMLDivElement>(null);
+
+  async function validar(valor: string) {
+    try {
+      const resultado = await api.validarEntrada(valor, eventoId);
+      setPanel(panelDeResultado(resultado));
+      const valida = resultado.resultado === "valida";
+      if (valida) alAceptar?.();
+      return { valida, reintentar: false };
+    } catch (e) {
+      setPanel(panelDeError(e, Boolean(eventoId)));
+      return { valida: false, reintentar: sePuedeReintentar(e) };
+    }
+  }
+
+  async function enviar(formulario: FormEvent) {
     formulario.preventDefault();
     const valor = codigo.trim();
     if (!valor) return;
 
     // Se limpia antes de esperar la respuesta, para que el lector pueda seguir con la siguiente entrada.
     setCodigo("");
-    try {
-      const resultado = await api.validarEntrada(valor, eventoId);
-      setPanel(panelDeResultado(resultado));
-      if (resultado.resultado === "valida") alAceptar?.();
-    } catch (e) {
-      setPanel(panelDeError(e, Boolean(eventoId)));
-    } finally {
-      campo.current?.focus();
-    }
+    await validar(valor);
+    campo.current?.focus();
+  }
+
+  // Sin devolver el foco al campo: en el teléfono abriría el teclado.
+  async function leerConCamara(valor: string) {
+    if (!filtro.admite(valor, performance.now())) return;
+    const { valida, reintentar } = await validar(valor);
+    navigator.vibrate?.(valida ? 100 : [100, 80, 100]);
+    filtro.terminar(valor, performance.now(), reintentar);
+    // El boleto crece al llegar la respuesta y puede quedar cortado bajo el video.
+    requestAnimationFrame(() => estado.current?.scrollIntoView?.({ block: "nearest" }));
   }
 
   return (
     <>
-      <form className="formulario" onSubmit={validar}>
+      <form className="formulario" onSubmit={enviar}>
         <label className="campo in-campo-grande">
           Código de la entrada
           <input
@@ -162,7 +183,9 @@ function Escaner({
         </label>
       </form>
 
-      <div role="status" aria-live="polite">
+      <CamaraQR alLeer={leerConCamara} />
+
+      <div ref={estado} className="in-estado" role="status" aria-live="polite">
         {panel ? (
           <div className={`in-boleto in-resultado in-resultado-${panel.tono}`}>
             <div className="in-boleto-cuerpo">

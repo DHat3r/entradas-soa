@@ -54,3 +54,24 @@
 **Límite conocido**
 - Quien pida 3 registros con un correo ajeno impide que su dueño reciba otro enlace durante una hora.
 - El token viaja en el evento por RabbitMQ y queda en `eventos_pendientes` hasta que se publica.
+
+## 01-01-2027: cámara en la puerta
+
+**Qué se hizo**
+- La puerta lee el QR con la cámara del teléfono. El lector y el campo de código siguen igual.
+- La cámara se enciende solo al pulsar el botón. Se apaga con el botón, al cambiar de evento o de pantalla y al ocultar la pestaña.
+
+**Verificación**
+- 52 tests del frontend, chequeo de tipos y build. jsQR queda en un archivo aparte.
+- Recorrido en Edge con una cámara simulada: un QR sostenido 5 segundos hace una sola petición.
+- Permiso denegado, sin cámara, cámara ocupada y contexto no seguro muestran su mensaje, y el campo manual funciona.
+- Capturas a 375x812 y en escritorio, en tema oscuro y claro.
+
+**Decisiones**
+- Un código se acepta de nuevo solo si dejó de verse 2 segundos.
+- Si falla la red o el servidor, el mismo código se reintenta tras 2 segundos.
+- La cámara no devuelve el foco al campo, para que el teléfono no abra el teclado.
+
+**Límite conocido**
+- Fuera de `localhost` la cámara exige HTTPS.
+- Falta probarla en un teléfono real.
