@@ -204,8 +204,8 @@ Cantidad de tests por carpeta, contada con `python -m pytest --collect-only -q` 
 | `demo` | 7 |
 | **Subtotal Python** | **197** |
 | `e2e` (necesita el stack) | 8 |
-| `frontend` (Vitest) | 52 |
-| **Total** | **257** |
+| `frontend` (Vitest) | 56 |
+| **Total** | **261** |
 
 ## Arquitectura
 

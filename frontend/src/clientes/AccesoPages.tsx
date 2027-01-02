@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Link, Navigate, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { api, ErrorApi } from "../lib/api";
+import { recordarDestino, tomarDestino } from "../lib/destino";
 import { rutaSegura, useSesion } from "../lib/sesion";
 import { leerToken } from "../lib/token";
 
@@ -111,6 +112,7 @@ export function RegistroPage() {
     formulario.preventDefault();
     void enviar(async () => {
       await api.registrar(nombre, correo, password);
+      recordarDestino(destino);
       setEnviadoA(correo);
     });
   }
@@ -189,23 +191,27 @@ export function RegistroPage() {
 export function ConfirmarPage() {
   const token = leerToken(useLocation().hash);
   const { error, enviando, enviar } = useEnvio();
-  const [lista, setLista] = useState(false);
+  /** Queda definido cuando la cuenta ya está confirmada. */
+  const [destino, setDestino] = useState<string | null>(null);
 
   // Se confirma al pulsar y no al cargar: los antivirus de correo abren los enlaces solos.
   function confirmar(token: string) {
     void enviar(async () => {
       await api.confirmar(token);
-      setLista(true);
+      setDestino(tomarDestino());
     });
   }
 
-  if (lista) {
+  if (destino) {
     return (
       <section className="acceso">
         <TituloConFoco>Tu cuenta está lista</TituloConFoco>
         <div className="acceso-mensaje">
           <p>Ya puedes ingresar con tu correo y tu contraseña.</p>
-          <Link className="boton boton-acento boton-ancho" to="/ingresar">
+          <Link
+            className="boton boton-acento boton-ancho"
+            to={`/ingresar?volver=${encodeURIComponent(destino)}`}
+          >
             Ingresar
           </Link>
         </div>
