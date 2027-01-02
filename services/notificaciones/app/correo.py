@@ -57,6 +57,54 @@ def construir_correo(remitente: str, datos: DatosDeEntradas) -> EmailMessage:
     return mensaje
 
 
+# Estos dos correos no llevan el nombre: lo escribe cualquiera que se registre con un correo ajeno
+# y serviría para enviar mensajes o enlaces en nombre de Taquilla.
+def correo_de_confirmacion(remitente: str, destinatario: str, enlace: str) -> EmailMessage:
+    return _correo_con_enlace(
+        remitente,
+        destinatario,
+        asunto="Confirma tu cuenta de Taquilla",
+        texto="Para activar tu cuenta, abre este enlace. Vence en 24 horas.",
+        enlace=enlace,
+        accion="Confirmar mi cuenta",
+        pie="Si no creaste esta cuenta, no abras el enlace: sin eso, no se crea nada.",
+    )
+
+
+def correo_de_cuenta_repetida(remitente: str, destinatario: str, enlace: str) -> EmailMessage:
+    return _correo_con_enlace(
+        remitente,
+        destinatario,
+        asunto="Ya tienes una cuenta en Taquilla",
+        texto="Alguien intentó crear una cuenta con este correo, pero ya tienes una.",
+        enlace=enlace,
+        accion="Ingresar",
+        pie="Si no fuiste tú, no tienes que hacer nada: tu cuenta sigue igual.",
+    )
+
+
+def _correo_con_enlace(
+    remitente: str,
+    destinatario: str,
+    *,
+    asunto: str,
+    texto: str,
+    enlace: str,
+    accion: str,
+    pie: str,
+) -> EmailMessage:
+    mensaje = EmailMessage()
+    mensaje["To"] = destinatario
+    mensaje["From"] = remitente
+    mensaje["Subject"] = asunto
+    mensaje.set_content(f"{texto}\n\n{enlace}\n\n{pie}\n")
+    mensaje.add_alternative(
+        f'<p>{texto}</p><p><a href="{html.escape(enlace)}">{accion}</a></p><p>{pie}</p>',
+        subtype="html",
+    )
+    return mensaje
+
+
 class EnviadorSmtp:
     def __init__(self, host: str, puerto: int) -> None:
         self.host = host

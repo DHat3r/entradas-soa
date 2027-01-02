@@ -277,6 +277,18 @@
   font-weight: 900;
 }
 
+/* El título recibe el foco por código: no es un control, así que no se dibuja el contorno. */
+.acceso h1:focus {
+  outline: none;
+}
+
+.acceso-mensaje {
+  display: grid;
+  gap: 1rem;
+  /* Un correo largo se parte en vez de salirse del cuadro. */
+  overflow-wrap: anywhere;
+}
+
 .acceso-cambio {
   margin-top: 1.25rem;
   text-align: center;

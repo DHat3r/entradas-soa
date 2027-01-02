@@ -34,3 +34,23 @@
 
 **Límite conocido**
 - Las cuentas de validador solo se crean por seed.
+
+## 01-01-2027: registro con confirmación y límites en Redis
+
+**Qué se hizo**
+- El registro responde igual exista o no la cuenta. El usuario se crea al confirmar desde un enlace que llega por correo.
+- Los límites de intentos de login y registro se guardan en Redis, con respaldo en memoria.
+
+**Verificación**
+- 44 tests del frontend, build y los 8 recorridos e2e.
+- Al reiniciar el gateway la cuenta de intentos se mantiene. Con Redis detenido el login sigue funcionando y limitando.
+- Capturas revisadas en escritorio, y "Revisa tu correo" también a 375 px.
+
+**Decisiones**
+- La web confirma al pulsar un botón, porque los antivirus de correo abren los enlaces solos.
+- El token va tras el `#` del enlace para que no quede en los logs.
+- Sin Redis se limita en memoria: ni se bloquea a todos ni se deja pasar a todos.
+
+**Límite conocido**
+- Quien pida 3 registros con un correo ajeno impide que su dueño reciba otro enlace durante una hora.
+- El token viaja en el evento por RabbitMQ y queda en `eventos_pendientes` hasta que se publica.

@@ -68,6 +68,7 @@ No hay despliegue público. Se corre en local con Docker Compose, según la secc
 
 **Flujo del cliente (`/`)**
 
+- Crea su cuenta y la activa con un enlace que llega por correo.
 - Ve los eventos publicados y el detalle de cada sector, con precio y cupos disponibles.
 - Reserva de 1 a 6 entradas de un sector. La reserva aparta los cupos y tiene 10 minutos para pagarse.
 - Paga con un pago simulado, que solo puede aprobarse o rechazarse.
@@ -86,6 +87,7 @@ No hay despliegue público. Se corre en local con Docker Compose, según la secc
 | Mensajería | aio-pika, RabbitMQ 4 |
 | Base de datos | PostgreSQL 17, SQLAlchemy 2 + Alembic |
 | Seguridad | argon2 + JWT |
+| Límite de intentos | Redis 8 |
 | Frontend | React 19 + TypeScript + Vite, servido por nginx |
 | Correo de desarrollo | Mailpit |
 | Infraestructura | Docker Compose, GitHub Actions |
@@ -108,6 +110,8 @@ Direcciones una vez levantado:
 - Swagger: http://localhost:8080/api/docs
 - Correos (Mailpit): http://localhost:8025
 - Panel de RabbitMQ: http://localhost:15672 (con `RABBITMQ_USER` y `RABBITMQ_PASSWORD` del `.env`)
+
+Las cuentas de cliente se crean en la web. El enlace de confirmación llega a Mailpit, porque en local no se envían correos reales.
 
 Cuentas internas de demo: `organizador@entradas.dev` y `validador@entradas.dev`. La contraseña es la de `SEED_PASSWORD` en `.env.example` (`Demo1234!`).
 
@@ -132,10 +136,10 @@ RabbitMQ y PostgreSQL guardan sus credenciales en sus volúmenes en el primer ar
 
 ## Tests
 
-Para los tests de Python hay que levantar PostgreSQL y RabbitMQ, porque algunas suites usan las dependencias reales:
+Para los tests de Python hay que levantar PostgreSQL, RabbitMQ y Redis, porque algunas suites usan las dependencias reales:
 
 ```bash
-docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --wait postgres rabbitmq
+docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --wait postgres rabbitmq redis
 ```
 
 Crea el venv e instala las dependencias. Para cada servicio, reemplaza `services/<servicio>` por la carpeta que vayas a probar (por ejemplo `services/auth`):
@@ -178,17 +182,17 @@ Cantidad de tests por carpeta, contada con `python -m pytest --collect-only -q` 
 |---------|------:|
 | `libs/mensajeria` | 15 |
 | `libs/basedatos` | 6 |
-| `services/auth` | 18 |
-| `services/gateway` | 24 |
+| `services/auth` | 25 |
+| `services/gateway` | 30 |
 | `services/eventos` | 31 |
 | `services/reservas` | 34 |
 | `services/pagos` | 7 |
 | `services/entradas` | 33 |
-| `services/notificaciones` | 7 |
-| **Subtotal Python** | **175** |
-| `e2e` (necesita el stack) | 6 |
-| `frontend` (Vitest) | 42 |
-| **Total** | **223** |
+| `services/notificaciones` | 9 |
+| **Subtotal Python** | **190** |
+| `e2e` (necesita el stack) | 8 |
+| `frontend` (Vitest) | 44 |
+| **Total** | **242** |
 
 ## Arquitectura
 
@@ -200,6 +204,7 @@ flowchart LR
     nginx -->|"/"| web["web (React)"]
     nginx -->|"/api"| gateway["gateway (FastAPI)"]
     gateway --> rabbit[("RabbitMQ")]
+    gateway --> redis[("Redis")]
     rabbit --> auth["auth"]
     rabbit --> eventos["eventos"]
     rabbit --> reservas["reservas"]
@@ -250,6 +255,8 @@ sequenceDiagram
 - **Outbox transaccional:** el evento se guarda en la misma transacción que el cambio de estado y una tarea lo publica después. Si RabbitMQ está caído, la compra queda esperando en la tabla en vez de fallar o quedar a medias.
 - **Cola de mensajes fallidos:** lo que agota sus reintentos se aparta con el tipo de error, sin el texto de la excepción, y se puede reenviar cuando la causa está corregida.
 - **Gateway delgado y permisos en cada servicio:** el gateway valida el JWT y traduce HTTP a mensajes. Cada servicio vuelve a exigir el rol de la acción, así que no depende solo de la puerta.
+- **Registro con confirmación por correo:** la API responde igual exista o no la cuenta, y el usuario se crea al confirmar.
+- **Límite de intentos en Redis:** la cuenta no se pierde al reiniciar el gateway. Si Redis no responde, sigue en memoria.
 - **Cookie `httpOnly` y `SameSite=Strict`:** JavaScript no puede leer la sesión y el navegador no la envía desde otros sitios. La web y la API comparten origen gracias al proxy de nginx.
 - **QR firmado con HMAC:** un código inventado o alterado se rechaza sin consultar la base.
 - **Asignación de validadores en `entradas`:** el permiso se comprueba en el mismo `UPDATE` que marca la entrada, así que quitarlo surte efecto al instante aunque la sesión siga abierta. Nombre, lugar y fecha del evento se copian en la asignación para que la puerta no dependa de `eventos` ni de `auth`.
@@ -261,8 +268,8 @@ sequenceDiagram
 - **Tope de reservas por cliente, no de entradas por evento.** Cada cliente puede tener 3 reservas sin pagar, de hasta 6 entradas y 10 minutos de vigencia. Con varias cuentas se podría saltar.
 - **El outbox agrega hasta medio segundo por paso** porque consulta la tabla a intervalos. El orden no está garantizado si un evento se pospone o si corren varias instancias.
 - **Los fallidos se revisan a mano.** No hay alerta cuando llega uno.
-- **Límite de intentos de login y registro en memoria.** Vale por instancia del gateway y se reinicia con ella.
-- **El registro revela qué correos existen.** Responde 409 si el correo ya está.
+- **Se puede frenar el registro de otra persona.** Quien pida 3 registros con un correo ajeno impide que su dueño reciba otro enlace durante una hora.
+- **El token de confirmación viaja en el evento.** Pasa por RabbitMQ y queda en la tabla `eventos_pendientes` hasta que se publica.
 - **Pago simulado.** No hay pasarela real ni reembolsos.
 - **Las cuentas de validador solo se crean por seed.** El organizador asigna cuentas que ya existen, no crea nuevas.
 - **La asignación guarda una copia del nombre, lugar y fecha del evento.** Hoy un evento no se edita; si se pudiera, habría que actualizar la copia.

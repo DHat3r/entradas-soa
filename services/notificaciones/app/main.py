@@ -13,7 +13,8 @@ async def main() -> None:
     bus = Bus(os.environ["RABBITMQ_URL"], "notificaciones")
     remitente = os.environ["CORREO_REMITENTE"]
     enviador = EnviadorSmtp(os.environ["SMTP_HOST"], int(os.environ["SMTP_PUERTO"]))
-    registrar_notificador(bus, sesiones, enviador, remitente)
+    url_publica = os.environ["URL_PUBLICA"].rstrip("/")
+    registrar_notificador(bus, sesiones, enviador, remitente, url_publica)
     await ejecutar_servicio(bus)
 
 
