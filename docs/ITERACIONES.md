@@ -75,3 +75,20 @@
 **Límite conocido**
 - Fuera de `localhost` la cámara exige HTTPS.
 - Falta probarla en un teléfono real.
+
+## 01-01-2027: eventos de ejemplo
+
+**Qué se hizo**
+- `docker compose --profile demo up` deja seis eventos a la venta, asignados al validador de demo.
+
+**Verificación**
+- 7 tests de la carga y los 8 recorridos e2e con los eventos cargados.
+- Cargar dos veces seguidas no duplica eventos.
+
+**Decisiones**
+- La carga entra por la API con la cuenta del organizador: pasa por las mismas reglas que la web y no toca la base de ningún servicio.
+- Va en un perfil aparte para no publicar eventos falsos sin querer. Además, `docker compose up --wait` puede fallar si un contenedor termina, aunque termine bien.
+- Publicar es el último paso: un borrador indica una carga a medias, y la siguiente la retoma.
+
+**Límite conocido**
+- Reconoce los eventos por su nombre: si el organizador de demo crea uno vigente que se llame igual, no se carga el de ejemplo.
