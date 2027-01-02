@@ -58,6 +58,10 @@ La web sigue la preferencia del sistema operativo la primera vez, y después rec
 ![Puerta rechazando una entrada ya usada con un boleto rojo entero: no pasa](docs/capturas/puerta-usada.png)
 *Puerta: un QR ya usado se rechaza e indica cuándo se usó.*
 
+<img src="docs/capturas/puerta-camara.png" alt="Puerta en el celular con la cámara leyendo un QR y, debajo, el boleto que dice que puede entrar" width="320">
+
+*Puerta con cámara: el QR se lee con el teléfono y el resultado queda debajo del video.*
+
 > Capturas del diseño anterior (negro con verde esmeralda) en [docs/capturas/v1](docs/capturas/v1).
 
 ## Demo
@@ -77,7 +81,7 @@ No hay despliegue público. Se corre en local con Docker Compose, según la secc
 **Flujo del equipo interno (`/interno`)**
 
 - El organizador crea eventos con sectores, los publica, ve los cupos apartados o vendidos y los ingresos potenciales, y asigna validadores a cada evento.
-- El validador elige uno de sus eventos, ve cuánta gente entró y valida entradas leyendo o pegando el código del QR. Solo puede validar entradas de los eventos que tiene asignados, y cada entrada entra una sola vez.
+- El validador elige uno de sus eventos, ve cuánta gente entró y valida entradas con la cámara del teléfono, con un lector o pegando el código del QR. Solo puede validar entradas de los eventos que tiene asignados, y cada entrada entra una sola vez.
 
 ## Stack
 
@@ -110,6 +114,8 @@ Direcciones una vez levantado:
 - Swagger: http://localhost:8080/api/docs
 - Correos (Mailpit): http://localhost:8025
 - Panel de RabbitMQ: http://localhost:15672 (con `RABBITMQ_USER` y `RABBITMQ_PASSWORD` del `.env`)
+
+La cámara de la puerta funciona en `localhost`. Desde cualquier otra dirección, como un teléfono en la misma red, el navegador la exige por HTTPS. El campo de código sigue funcionando sin ella.
 
 Las cuentas de cliente se crean en la web. El enlace de confirmación llega a Mailpit, porque en local no se envían correos reales.
 
@@ -191,8 +197,8 @@ Cantidad de tests por carpeta, contada con `python -m pytest --collect-only -q` 
 | `services/notificaciones` | 9 |
 | **Subtotal Python** | **190** |
 | `e2e` (necesita el stack) | 8 |
-| `frontend` (Vitest) | 44 |
-| **Total** | **242** |
+| `frontend` (Vitest) | 52 |
+| **Total** | **250** |
 
 ## Arquitectura
 
@@ -260,6 +266,7 @@ sequenceDiagram
 - **Cookie `httpOnly` y `SameSite=Strict`:** JavaScript no puede leer la sesión y el navegador no la envía desde otros sitios. La web y la API comparten origen gracias al proxy de nginx.
 - **QR firmado con HMAC:** un código inventado o alterado se rechaza sin consultar la base.
 - **Asignación de validadores en `entradas`:** el permiso se comprueba en el mismo `UPDATE` que marca la entrada, así que quitarlo surte efecto al instante aunque la sesión siga abierta. Nombre, lugar y fecha del evento se copian en la asignación para que la puerta no dependa de `eventos` ni de `auth`.
+- **QR leído en el navegador:** jsQR se descarga solo al encender la cámara. No se usa `BarcodeDetector` porque no existe en iOS ni en Windows. Un mismo código no se reenvía mientras siga a la vista, para no responder "ya usada" a quien acaba de entrar.
 - **Precio calculado por el servidor:** el cliente no envía montos. `reservas` usa el precio que devuelve `eventos`.
 - **Un esquema por servicio en una sola base:** simplifica el entorno local. Es un compromiso frente a una base por servicio: los servicios no comparten tablas, pero sí una misma instancia de PostgreSQL.
 
@@ -279,7 +286,6 @@ sequenceDiagram
 - Alertas cuando llega un evento a fallidos.
 - Una base de datos por servicio.
 - Crear cuentas de validador desde el sistema interno.
-- Escáner de QR con cámara en la puerta.
 - Datos de demo al arrancar, para no empezar con la base vacía.
 - Despliegue público.
 - Trazas entre servicios.
