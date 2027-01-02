@@ -121,7 +121,13 @@ Las cuentas de cliente se crean en la web. El enlace de confirmación llega a Ma
 
 Cuentas internas de demo: `organizador@entradas.dev` y `validador@entradas.dev`. La contraseña es la de `SEED_PASSWORD` en `.env.example` (`Demo1234!`).
 
-La base parte vacía. Para ver el flujo de compra, entra como organizador, crea un evento y publícalo. Para usar la puerta como validador, asígnalo antes al evento desde "Validadores en la puerta".
+La base parte vacía. Para empezar con seis eventos de ejemplo a la venta, ya asignados al validador de demo, levanta el stack con el perfil `demo`:
+
+```bash
+docker compose --profile demo up --build
+```
+
+Se puede repetir sin duplicar eventos. Sin ese perfil, entra como organizador, crea un evento y publícalo. Para usar la puerta como validador, asígnalo antes al evento desde "Validadores en la puerta".
 
 Si actualizas una instalación que ya existía, asigna los validadores a sus eventos: parten sin ninguno y hasta entonces no pueden validar.
 
@@ -195,10 +201,11 @@ Cantidad de tests por carpeta, contada con `python -m pytest --collect-only -q` 
 | `services/pagos` | 7 |
 | `services/entradas` | 33 |
 | `services/notificaciones` | 9 |
-| **Subtotal Python** | **190** |
+| `demo` | 7 |
+| **Subtotal Python** | **197** |
 | `e2e` (necesita el stack) | 8 |
 | `frontend` (Vitest) | 52 |
-| **Total** | **250** |
+| **Total** | **257** |
 
 ## Arquitectura
 
@@ -286,7 +293,6 @@ sequenceDiagram
 - Alertas cuando llega un evento a fallidos.
 - Una base de datos por servicio.
 - Crear cuentas de validador desde el sistema interno.
-- Datos de demo al arrancar, para no empezar con la base vacía.
 - Despliegue público.
 - Trazas entre servicios.
 

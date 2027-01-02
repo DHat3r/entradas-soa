@@ -38,6 +38,7 @@ jobs:
           - services/pagos
           - services/entradas
           - services/notificaciones
+          - demo
     services:
       postgres:
         image: postgres:17-alpine

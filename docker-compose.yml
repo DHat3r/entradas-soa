@@ -138,6 +138,24 @@ services:
       JWT_SECRET: ${JWT_SECRET:?falta JWT_SECRET}
       COOKIE_SECURE: ${COOKIE_SECURE:-true}
 
+  # Opcional: docker compose --profile demo up. Carga eventos de ejemplo por la API y termina.
+  demo:
+    image: python:3.14-slim
+    profiles: [demo]
+    restart: on-failure:5
+    user: nobody
+    depends_on:
+      gateway:
+        condition: service_healthy
+    volumes:
+      - ./demo:/demo:ro
+    environment:
+      API_URL: http://gateway:8000/api
+      SEED_ORGANIZADOR_CORREO: ${SEED_ORGANIZADOR_CORREO:?falta SEED_ORGANIZADOR_CORREO}
+      SEED_VALIDADOR_CORREO: ${SEED_VALIDADOR_CORREO:?falta SEED_VALIDADOR_CORREO}
+      SEED_PASSWORD: ${SEED_PASSWORD:?falta SEED_PASSWORD}
+    command: ["python", "/demo/cargar.py"]
+
   web:
     build: ./frontend
     restart: on-failure:5
