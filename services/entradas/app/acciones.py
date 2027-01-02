@@ -9,7 +9,7 @@ from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert
 
 from app.codigos import generar_codigo, leer_codigo, qr_como_data_uri
-from app.modelos import Entrada, EventoPendiente
+from app.modelos import Asignacion, Entrada, EventoPendiente
 
 
 class ReservaConfirmada(BaseModel):
@@ -25,6 +25,8 @@ class ReservaConfirmada(BaseModel):
 
 class PedidoDeValidacion(BaseModel):
     codigo: str = Field(min_length=1, max_length=200)
+    # La puerta que se está controlando: una entrada de otro evento no sirve aquí.
+    evento_id: uuid.UUID | None = None
 
 
 def _a_dict(entrada: Entrada) -> dict:
@@ -110,9 +112,22 @@ def registrar_acciones(bus, sesiones: Sesiones, qr_secret: str) -> None:
         if entrada_id is None:
             return {"resultado": "invalida", "mensaje": "Código inválido"}
         condiciones = [Entrada.id == entrada_id]
-        # Un organizador solo valida lo suyo. El validador de puerta valida cualquier evento.
+        usuario_id = uuid.UUID(identidad["usuario_id"])
+        # El permiso va en el mismo UPDATE: si se quita la asignación, deja de valer al instante,
+        # aunque la sesión del validador siga abierta.
         if identidad["rol"] == "organizador":
-            condiciones.append(Entrada.organizador_id == uuid.UUID(identidad["usuario_id"]))
+            condiciones.append(Entrada.organizador_id == usuario_id)
+        else:
+            condiciones.append(
+                select(Asignacion.evento_id)
+                .where(
+                    Asignacion.evento_id == Entrada.evento_id,
+                    Asignacion.validador_id == usuario_id,
+                )
+                .exists()
+            )
+        if pedido.evento_id is not None:
+            condiciones.append(Entrada.evento_id == pedido.evento_id)
         async with sesiones() as sesion:
             # Atómico: si dos personas escanean el mismo QR a la vez, solo una puede ganar.
             usada = await sesion.scalar(

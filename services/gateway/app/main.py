@@ -172,6 +172,28 @@ def crear_app(bus, ajustes: Ajustes, conectar_bus: bool = True) -> FastAPI:
     async def mis_eventos(quien: dict | None = Depends(identidad)):
         return await bus.pedir("eventos", "listar_mios", identidad=quien)
 
+    @app.get("/api/interno/eventos/{evento_id}/validadores")
+    async def validadores(evento_id: str, quien: dict | None = Depends(identidad)):
+        return await bus.pedir("entradas", "listar_validadores", {"evento_id": evento_id}, quien)
+
+    @app.post("/api/interno/eventos/{evento_id}/validadores", status_code=201)
+    async def asignar_validador(
+        evento_id: str, datos: dict = Body(...), quien: dict | None = Depends(identidad)
+    ):
+        pedido = {**datos, "evento_id": evento_id}
+        return await bus.pedir("entradas", "asignar_validador", pedido, quien)
+
+    @app.delete("/api/interno/eventos/{evento_id}/validadores/{validador_id}", status_code=204)
+    async def quitar_validador(
+        evento_id: str, validador_id: str, quien: dict | None = Depends(identidad)
+    ) -> None:
+        pedido = {"evento_id": evento_id, "validador_id": validador_id}
+        await bus.pedir("entradas", "quitar_validador", pedido, quien)
+
+    @app.get("/api/interno/puertas")
+    async def mis_puertas(quien: dict | None = Depends(identidad)):
+        return await bus.pedir("entradas", "mis_puertas", identidad=quien)
+
     # ── Reservas ─────────────────────────────────────────────────────────────
     @app.post("/api/reservas", status_code=201)
     async def crear_reserva(datos: dict = Body(...), quien: dict | None = Depends(identidad)):

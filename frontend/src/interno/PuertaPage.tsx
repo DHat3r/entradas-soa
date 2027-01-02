@@ -1,57 +1,129 @@
-import { useRef, useState, type FormEvent } from "react";
-import { api, ErrorApi, type ResultadoValidacion } from "../lib/api";
+import { useRef, useState, type FormEvent, type RefObject } from "react";
+import { api, type Puerta } from "../lib/api";
 import { fechaLarga } from "../lib/formato";
+import { useSesion } from "../lib/sesion";
+import { useCarga } from "../lib/useCarga";
+import { panelDeError, panelDeResultado, puertaElegida, type Panel } from "./boletos";
+import { Barra } from "./EventosInternoPage";
 
-/** Lo que muestra el panel después de validar: el color nunca va solo, hay texto y símbolo. */
-interface Panel {
-  tono: "ok" | "error";
-  simbolo: "✓" | "✕";
-  titulo: string;
-  detalles: string[];
-}
-
-function panelDeResultado(resultado: ResultadoValidacion): Panel {
-  const entrada = resultado.entrada;
-
-  if (resultado.resultado === "valida") {
-    return {
-      tono: "ok",
-      simbolo: "✓",
-      titulo: "Puede entrar",
-      detalles: entrada
-        ? [
-            `Evento: ${entrada.evento_nombre}`,
-            `Sector: ${entrada.sector_nombre}`,
-            `Entrada número ${entrada.numero}`,
-          ]
-        : [],
-    };
-  }
-
-  if (resultado.resultado === "ya_usada") {
-    return {
-      tono: "error",
-      simbolo: "✕",
-      titulo: "Entrada ya usada",
-      detalles: entrada?.usada_en ? [`Usada el ${fechaLarga(entrada.usada_en)}`] : [],
-    };
-  }
-
-  return { tono: "error", simbolo: "✕", titulo: "Código inválido", detalles: [] };
-}
-
-function panelDeError(e: unknown): Panel {
-  if (e instanceof ErrorApi && e.estado === 404) {
-    return { tono: "error", simbolo: "✕", titulo: "Entrada no encontrada", detalles: [] };
-  }
-  const mensaje = e instanceof ErrorApi ? e.message : "Algo salió mal. Intenta de nuevo.";
-  return { tono: "error", simbolo: "✕", titulo: mensaje, detalles: [] };
-}
-
+/** El organizador escanea directo; el validador primero elige cuál de sus eventos controla. */
 export function PuertaPage() {
+  const { usuario } = useSesion();
+  const campo = useRef<HTMLInputElement>(null);
+
+  return (
+    <section className="in-puerta">
+      <h1>Control de entradas</h1>
+      {usuario?.rol === "validador" ? (
+        <PuertaDeValidador campo={campo} />
+      ) : (
+        <Escaner campo={campo} autoFocus />
+      )}
+    </section>
+  );
+}
+
+function PuertaDeValidador({ campo }: { campo: RefObject<HTMLInputElement | null> }) {
+  const { datos: puertas, error, cargando, recargar } = useCarga(() => api.misPuertas());
+  const [elegida, setElegida] = useState<string | null>(null);
+  const puerta = puertas ? puertaElegida(puertas, elegida) : null;
+
+  return (
+    <>
+      {cargando && <p className="cargando">Cargando tus eventos…</p>}
+      {error && (
+        <p className="aviso aviso-error" role="alert">
+          {error}
+        </p>
+      )}
+      {puertas && puertas.length === 0 && (
+        <p className="vacio">
+          Todavía no tienes eventos asignados. Pídele al organizador que te agregue.
+        </p>
+      )}
+      {puertas && puertas.length > 0 && (
+        <fieldset className="in-puertas">
+          <legend>¿Qué puerta controlas?</legend>
+          {puertas.map((opcion) => (
+            <Opcion
+              key={opcion.evento_id}
+              puerta={opcion}
+              elegida={opcion.evento_id === puerta?.evento_id}
+              alElegir={() => setElegida(opcion.evento_id)}
+              // Con el mouse se pasa directo al campo. Con teclado no, para poder recorrer opciones.
+              alPulsar={() => requestAnimationFrame(() => campo.current?.focus())}
+            />
+          ))}
+        </fieldset>
+      )}
+      {puerta && (
+        <>
+          <div className="in-aforo">
+            <p>
+              <strong>
+                {puerta.ingresaron} de {puerta.emitidas}
+              </strong>{" "}
+              adentro
+            </p>
+            <Barra parte={puerta.ingresaron} total={puerta.emitidas} />
+          </div>
+          <Escaner
+            key={puerta.evento_id}
+            campo={campo}
+            eventoId={puerta.evento_id}
+            autoFocus={puertas?.length === 1}
+            alAceptar={recargar}
+          />
+        </>
+      )}
+    </>
+  );
+}
+
+function Opcion(props: {
+  puerta: Puerta;
+  elegida: boolean;
+  alElegir: () => void;
+  alPulsar: () => void;
+}) {
+  const { puerta, elegida } = props;
+  return (
+    <label className="in-opcion">
+      <span className="in-opcion-cuerpo">
+        <strong>{puerta.nombre}</strong>
+        <span>
+          {fechaLarga(puerta.fecha)} · {puerta.lugar}
+        </span>
+      </span>
+      <span className="in-opcion-talon">
+        <input
+          type="radio"
+          name="puerta"
+          checked={elegida}
+          onChange={props.alElegir}
+          onClick={(e) => {
+            if (e.detail > 0) props.alPulsar();
+          }}
+        />
+        <span aria-hidden="true">{elegida ? "Elegida" : "Elegir"}</span>
+      </span>
+    </label>
+  );
+}
+
+function Escaner({
+  campo,
+  eventoId,
+  autoFocus,
+  alAceptar,
+}: {
+  campo: RefObject<HTMLInputElement | null>;
+  eventoId?: string;
+  autoFocus?: boolean;
+  alAceptar?: () => void;
+}) {
   const [codigo, setCodigo] = useState("");
   const [panel, setPanel] = useState<Panel | null>(null);
-  const campo = useRef<HTMLInputElement>(null);
 
   async function validar(formulario: FormEvent) {
     formulario.preventDefault();
@@ -61,24 +133,24 @@ export function PuertaPage() {
     // Se limpia antes de esperar la respuesta, para que el lector pueda seguir con la siguiente entrada.
     setCodigo("");
     try {
-      setPanel(panelDeResultado(await api.validarEntrada(valor)));
+      const resultado = await api.validarEntrada(valor, eventoId);
+      setPanel(panelDeResultado(resultado));
+      if (resultado.resultado === "valida") alAceptar?.();
     } catch (e) {
-      setPanel(panelDeError(e));
+      setPanel(panelDeError(e, Boolean(eventoId)));
     } finally {
       campo.current?.focus();
     }
   }
 
   return (
-    <section className="in-puerta">
-      <h1>Control de entradas</h1>
-
+    <>
       <form className="formulario" onSubmit={validar}>
         <label className="campo in-campo-grande">
           Código de la entrada
           <input
             ref={campo}
-            autoFocus
+            autoFocus={autoFocus}
             autoComplete="off"
             spellCheck={false}
             required
@@ -90,27 +162,33 @@ export function PuertaPage() {
         </label>
       </form>
 
-      <section
-        className={`in-panel ${panel ? `in-panel-${panel.tono}` : "in-panel-espera"}`}
-        role="status"
-        aria-live="polite"
-      >
+      <div role="status" aria-live="polite">
         {panel ? (
-          <>
-            <span className="in-simbolo" aria-hidden="true">
-              {panel.simbolo}
-            </span>
-            <div>
-              <h2>{panel.titulo}</h2>
-              {panel.detalles.map((linea) => (
-                <p key={linea}>{linea}</p>
-              ))}
+          <div className={`in-boleto in-resultado in-resultado-${panel.tono}`}>
+            <div className="in-boleto-cuerpo">
+              <span className="in-simbolo" aria-hidden="true">
+                {panel.simbolo}
+              </span>
+              <div>
+                <h2>{panel.titulo}</h2>
+                {panel.detalles.map((linea) => (
+                  <p key={linea}>{linea}</p>
+                ))}
+              </div>
             </div>
-          </>
+            <div className="in-boleto-talon" aria-hidden="true">
+              {panel.tono === "ok" ? "Admitida" : "No pasa"}
+            </div>
+          </div>
         ) : (
-          <p>Esperando el próximo código.</p>
+          <div className="in-boleto in-resultado">
+            <div className="in-boleto-cuerpo">
+              <p>Esperando el próximo código.</p>
+            </div>
+            <div className="in-boleto-talon" aria-hidden="true" />
+          </div>
         )}
-      </section>
-    </section>
+      </div>
+    </>
   );
 }

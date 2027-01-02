@@ -174,3 +174,53 @@ def test_registro_se_bloquea_tras_demasiados_intentos(cliente, bus):
     estados = [cliente.post("/api/auth/registro", json={}).status_code for _ in range(6)]
 
     assert estados == [201] * 5 + [429]
+
+
+def como(rol: str) -> dict:
+    return {"Authorization": f"Bearer {token(rol)}"}
+
+
+def test_listar_validadores_pasa_el_evento_y_la_identidad(cliente, bus):
+    bus.respuestas[("entradas", "listar_validadores")] = []
+
+    respuesta = cliente.get("/api/interno/eventos/e1/validadores", headers=como("organizador"))
+
+    assert respuesta.json() == []
+    assert bus.pedidos[-1] == ("entradas", "listar_validadores", {"evento_id": "e1"})
+    assert ultimo_identidad(bus)["rol"] == "organizador"
+
+
+def test_asignar_usa_el_evento_de_la_ruta_aunque_el_cuerpo_traiga_otro(cliente, bus):
+    bus.respuestas[("entradas", "asignar_validador")] = {"id": "v1"}
+
+    respuesta = cliente.post(
+        "/api/interno/eventos/e1/validadores",
+        json={"correo": "puerta@entradas.dev", "evento_id": "ajeno"},
+        headers=como("organizador"),
+    )
+
+    assert respuesta.status_code == 201
+    pedido = {"correo": "puerta@entradas.dev", "evento_id": "e1"}
+    assert bus.pedidos[-1] == ("entradas", "asignar_validador", pedido)
+    assert ultimo_identidad(bus)["usuario_id"] == "u1"
+
+
+def test_quitar_un_validador_responde_204(cliente, bus):
+    bus.respuestas[("entradas", "quitar_validador")] = None
+
+    respuesta = cliente.delete(
+        "/api/interno/eventos/e1/validadores/v1", headers=como("organizador")
+    )
+
+    assert respuesta.status_code == 204
+    pedido = {"evento_id": "e1", "validador_id": "v1"}
+    assert bus.pedidos[-1] == ("entradas", "quitar_validador", pedido)
+    assert ultimo_identidad(bus)["rol"] == "organizador"
+
+
+def test_mis_puertas_pasa_la_identidad(cliente, bus):
+    bus.respuestas[("entradas", "mis_puertas")] = []
+
+    assert cliente.get("/api/interno/puertas", headers=como("validador")).json() == []
+    assert bus.pedidos[-1] == ("entradas", "mis_puertas", {})
+    assert ultimo_identidad(bus)["rol"] == "validador"

@@ -25,7 +25,7 @@ tablas de otro. Si necesita un dato ajeno, lo pide por mensaje o guarda una copi
 |---|---|---|
 | `cliente` | Registro público | Comprar y ver sus entradas |
 | `organizador` | Seed | Crear y publicar eventos, ver sus ventas y validar entradas |
-| `validador` | Seed | Solo validar entradas en la puerta |
+| `validador` | Seed | Solo validar entradas en la puerta de los eventos que tiene asignados |
 
 El gateway valida el JWT y agrega la identidad al mensaje. Los servicios confían en esa identidad
 porque RabbitMQ no publica su puerto AMQP fuera de la red de Docker. Su panel web sí queda abierto
@@ -113,6 +113,7 @@ después de corregir la causa. `descartar` los borra para siempre.
 |---|---|---|---|---|
 | auth | `registrar` | público | `nombre, correo, password` | usuario |
 | auth | `login` | público | `correo, password` | `token`, usuario |
+| auth | `buscar_validador` | organizador (la pide `entradas`) | `correo` | usuario |
 | eventos | `listar_publicados` | público | | eventos con sectores |
 | eventos | `detalle` | público | `evento_id` | evento con sectores |
 | eventos | `crear` | organizador | `nombre, descripcion, lugar, fecha, sectores[{nombre, precio_clp, capacidad}]` | evento en borrador |
@@ -124,7 +125,21 @@ después de corregir la causa. `descartar` los borra para siempre.
 | reservas | `detalle` | cliente dueño | `reserva_id` | reserva |
 | reservas | `listar_mias` | cliente | | reservas |
 | entradas | `listar_mias` | cliente | | entradas con QR |
-| entradas | `validar` | organizador (solo sus eventos), validador | `codigo` | resultado y datos de la entrada |
+| entradas | `validar` | organizador (solo sus eventos), validador (solo eventos asignados) | `codigo, evento_id` (opcional) | resultado y datos de la entrada |
+| entradas | `asignar_validador` | organizador dueño | `evento_id, correo` | `id, nombre, correo` |
+| entradas | `quitar_validador` | organizador que asignó | `evento_id, validador_id` | |
+| entradas | `listar_validadores` | organizador que asignó | `evento_id` | validadores |
+| entradas | `mis_puertas` | validador | | `evento_id, nombre, lugar, fecha, emitidas, ingresaron` |
+
+### Rutas HTTP de la puerta
+
+| Método y ruta | Acción |
+|---|---|
+| `GET /api/interno/eventos/{id}/validadores` | `listar_validadores` |
+| `POST /api/interno/eventos/{id}/validadores` con `{correo}` (201) | `asignar_validador` |
+| `DELETE /api/interno/eventos/{id}/validadores/{validador_id}` (204) | `quitar_validador` |
+| `GET /api/interno/puertas` | `mis_puertas` |
+| `POST /api/entradas/validar` con `{codigo, evento_id?}` | `validar` |
 
 ## Saga de compra
 
@@ -229,6 +244,17 @@ nuevo la confirmación genera los mismos códigos y el QR que ya salió por corr
 **El precio lo pone el servidor.** `reservas` calcula el monto con el precio que devuelve `eventos`.
 Los montos son enteros en pesos chilenos.
 
+**Solo valida quien tiene la puerta asignada.** Un validador necesita una fila en `asignaciones` para el
+evento de la entrada, y el permiso se comprueba dentro del mismo `UPDATE` que la marca. Sin permiso, o si
+`evento_id` indica otro evento, responde `no_encontrado` y la entrada queda sin usar. El organizador
+valida las de sus eventos sin asignarse. Para asignar, `entradas` pide el detalle del evento a `eventos`
+y la cuenta a `auth` (2 s cada uno; si no responden, `no_disponible`). `buscar_validador` responde igual
+para un correo inexistente y para el de un cliente.
+
+La asignación copia el nombre y correo del validador y el nombre, lugar y fecha del evento, para que la
+puerta funcione aunque `auth` o `eventos` estén caídos. Al actualizar una instalación existente, los
+validadores parten sin eventos: hay que asignarlos.
+
 **Una entrada entra una vez.** `UNIQUE (reserva_id, numero)` evita emitir dos veces. La validación es
 `UPDATE entradas SET usada_en = now() WHERE id = :id AND usada_en IS NULL`. El código del QR lleva una
 firma HMAC, así que un código inventado o alterado se rechaza sin ir a la base.
@@ -257,4 +283,6 @@ origen porque nginx hace de proxy de `/api`.
 - **El registro revela qué correos existen.** Responde 409 si el correo ya está; el login sí responde
   igual en ambos casos.
 - **Pago simulado.** No hay pasarela real ni reembolsos.
-- **El validador no está asignado a un evento.** Un organizador solo valida entradas de sus eventos, pero el validador de puerta valida las de cualquiera. El código del QR garantiza que la entrada es auténtica, no que sea de ese evento.
+- **Las cuentas de validador solo se crean por seed.** El organizador asigna cuentas que ya existen.
+- **Las copias de la asignación no se actualizan.** Hoy un evento no se edita; si se pudiera, habría que
+  propagar el cambio.

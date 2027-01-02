@@ -137,6 +137,13 @@ def test_compra_aprobada_emite_entradas_envia_correo_y_el_qr_entra_una_vez(
     assert [a["ContentType"] for a in detalle["Attachments"]] == ["image/png", "image/png"]
 
     codigo = entradas[0]["codigo"]
+    sin_asignar = puerta.post("/entradas/validar", json={"codigo": codigo})
+    assert sin_asignar.status_code == 404, sin_asignar.text
+    asignacion = organizador.post(
+        f"/interno/eventos/{evento['id']}/validadores",
+        json={"correo": "validador@entradas.dev"},
+    )
+    assert asignacion.status_code == 201, asignacion.text
     assert puerta.post("/entradas/validar", json={"codigo": codigo}).json()["resultado"] == "valida"
     segunda = puerta.post("/entradas/validar", json={"codigo": codigo}).json()
     assert segunda["resultado"] == "ya_usada"
