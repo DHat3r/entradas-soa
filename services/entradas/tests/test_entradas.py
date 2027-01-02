@@ -3,12 +3,13 @@ import uuid
 
 import pytest
 from basedatos import sesiones_de_prueba
+from basedatos.outbox import despachar_pendientes
 from mensajeria import BusDePrueba, ErrorDeNegocio
-from sqlalchemy import select
+from sqlalchemy import func, select, update
 
 from app.acciones import registrar_acciones
 from app.codigos import generar_codigo, leer_codigo
-from app.modelos import Base, Entrada
+from app.modelos import Base, Entrada, EventoPendiente
 
 SECRETO = "secreto-de-qr-con-mas-de-32-caracteres"
 ANA = {"usuario_id": str(uuid.uuid4()), "rol": "cliente", "correo": "ana@correo.cl"}
@@ -36,7 +37,10 @@ async def sesiones():
 
 @pytest.fixture
 def bus(sesiones):
-    bus = BusDePrueba("entradas")
+    async def despachar():
+        await despachar_pendientes(bus, sesiones, EventoPendiente)
+
+    bus = BusDePrueba("entradas", al_terminar=despachar)
     registrar_acciones(bus, sesiones, SECRETO)
     return bus
 
@@ -44,6 +48,19 @@ def bus(sesiones):
 async def emitir_una(bus) -> str:
     await bus.entregar("reserva.confirmada", confirmada(cantidad=1))
     return bus.publicados[-1][1]["entradas"][0]["codigo"]
+
+
+async def despachar_de_nuevo(bus, sesiones) -> None:
+    """Adelanta el reintento del outbox para no esperar de verdad."""
+    async with sesiones() as sesion:
+        await sesion.execute(update(EventoPendiente).values(proximo_intento_en=func.now()))
+        await sesion.commit()
+    await despachar_pendientes(bus, sesiones, EventoPendiente)
+
+
+async def pendientes(sesiones) -> list[str]:
+    async with sesiones() as sesion:
+        return list(await sesion.scalars(select(EventoPendiente.tipo)))
 
 
 async def test_emite_una_entrada_por_cupo_y_avisa_a_notificaciones(bus):
@@ -68,23 +85,24 @@ async def test_evento_repetido_no_emite_de_nuevo_y_repite_los_mismos_codigos(bus
         assert len((await sesion.scalars(select(Entrada))).all()) == 2
 
 
-async def test_si_publicar_falla_no_quedan_entradas_y_el_reintento_funciona(bus, sesiones):
-    evento = confirmada()
+async def test_si_publicar_falla_las_entradas_quedan_y_el_aviso_sale_despues(bus, sesiones):
     publicar_real = bus.publicar
 
-    async def publicar_que_falla(tipo, datos):
+    async def publicar_que_falla(tipo, datos, evento_id=None):
         raise ConnectionError("RabbitMQ caído")
 
     bus.publicar = publicar_que_falla
-    with pytest.raises(ConnectionError):
-        await bus.entregar("reserva.confirmada", evento)
+    await bus.entregar("reserva.confirmada", confirmada())
+
     async with sesiones() as sesion:
-        assert (await sesion.scalars(select(Entrada))).all() == []
+        assert len((await sesion.scalars(select(Entrada))).all()) == 2
+    assert await pendientes(sesiones) == ["entradas.emitidas"]
 
     bus.publicar = publicar_real
-    await bus.entregar("reserva.confirmada", evento)
+    await despachar_de_nuevo(bus, sesiones)
 
     assert len(bus.publicados[-1][1]["entradas"]) == 2
+    assert await pendientes(sesiones) == []
 
 
 def test_un_codigo_firmado_se_lee_de_vuelta():
@@ -181,23 +199,25 @@ async def test_listar_mias_trae_las_propias_con_qr(bus):
     assert ajenas == []
 
 
-async def test_si_el_commit_falla_tras_publicar_la_reentrega_genera_los_mismos_codigos(bus):
+async def test_si_falla_tras_publicar_se_repite_con_los_mismos_codigos(bus, sesiones):
     evento = confirmada(cantidad=2)
     publicar_real = bus.publicar
 
-    async def publicar_y_luego_fallar(tipo, datos):
-        await publicar_real(tipo, datos)
+    async def publicar_y_luego_fallar(tipo, datos, evento_id=None):
+        await publicar_real(tipo, datos, evento_id)
         raise ConnectionError("cae justo después de publicar")
 
     bus.publicar = publicar_y_luego_fallar
-    with pytest.raises(ConnectionError):
-        await bus.entregar("reserva.confirmada", evento)
-
-    bus.publicar = publicar_real
     await bus.entregar("reserva.confirmada", evento)
 
-    primero, segundo = bus.publicados
-    assert primero[1]["entradas"] == segundo[1]["entradas"]
+    bus.publicar = publicar_real
+    await despachar_de_nuevo(bus, sesiones)
+    await bus.entregar("reserva.confirmada", evento)
+
+    primero, segundo, tercero = bus.publicados
+    assert primero[1]["entradas"] == segundo[1]["entradas"] == tercero[1]["entradas"]
+    # La repetición del mismo evento lleva el mismo id.
+    assert bus.ids_publicados[0] == bus.ids_publicados[1]
     codigo = primero[1]["entradas"][0]["codigo"]
     assert (await bus.llamar("validar", {"codigo": codigo}, PUERTA))["resultado"] == "valida"
 

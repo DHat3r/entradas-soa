@@ -1,20 +1,22 @@
 """Procesa los pedidos de pago. Cada reserva tiene como máximo un pago guardado.
 
-Regla de este procesador: el pago se guarda y el resultado se publica ANTES del commit.
-- Si publicar falla, la transacción se revierte y RabbitMQ reintenta el mensaje.
-- Es seguro repetir: si el pago ya existía, no se guarda otro y se publica el estado que
-  quedó guardado. Reservas ignora los resultados repetidos.
+Regla de este procesador: el pago y el evento con su resultado se guardan en la misma transacción
+(outbox) y una tarea publica después.
+- Quedan los dos o ninguno: si RabbitMQ está caído, el resultado espera en la tabla.
+- Es seguro repetir: si el pago ya existía, no se guarda otro y se avisa el estado que quedó
+  guardado. Reservas ignora los resultados repetidos.
 """
 
 import uuid
 from typing import Literal
 
 from basedatos import Sesiones
+from basedatos.outbox import encolar
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 
-from app.modelos import Pago
+from app.modelos import EventoPendiente, Pago
 
 
 class PedidoDePago(BaseModel):
@@ -35,7 +37,9 @@ def registrar_procesador(bus, sesiones: Sesiones) -> None:
                 .on_conflict_do_nothing(index_elements=["reserva_id"])
             )
             pago = await sesion.scalar(select(Pago).where(Pago.reserva_id == pedido.reserva_id))
-            await bus.publicar(
+            encolar(
+                sesion,
+                EventoPendiente,
                 "pago.aprobado" if pago.estado == "APROBADO" else "pago.rechazado",
                 {"reserva_id": str(pedido.reserva_id), "pago_id": str(pago.id)},
             )

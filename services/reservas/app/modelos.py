@@ -1,6 +1,7 @@
 import uuid
 from datetime import datetime
 
+from basedatos.outbox import EventoPendienteMixin
 from sqlalchemy import Boolean, CheckConstraint, DateTime, Index, Integer, String, func
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -9,6 +10,10 @@ from sqlalchemy.sql.expression import false
 
 class Base(DeclarativeBase):
     pass
+
+
+class EventoPendiente(EventoPendienteMixin, Base):
+    """Eventos por publicar. Se guardan en la misma transacción que el cambio que avisan."""
 
 
 class Reserva(Base):

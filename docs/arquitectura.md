@@ -68,7 +68,7 @@ el log del servicio.
 
 Exchange durable `entradas.eventos` de tipo `topic`. Cada servicio consume desde una cola quorum
 `<servicio>.eventos`. Si un consumidor falla, espera (1, 2, 4... hasta 30 s) y republica el mensaje
-con el encabezado `x-intentos`; al décimo intento lo descarta y lo deja en el log. La cuenta es propia
+con el encabezado `x-intentos`; al décimo intento lo pasa a la cola de fallidos. La cuenta es propia
 porque `x-delivery-limit` no cuenta los `nack` con `requeue` en RabbitMQ 4.
 
 ```json
@@ -77,6 +77,35 @@ porque `x-delivery-limit` no cuenta los `nack` con `requeue` en RabbitMQ 4.
 
 Se publican con *publisher confirms* y como persistentes. La entrega es **al menos una vez**, así
 que todo consumidor debe ser idempotente.
+
+### Outbox
+
+Ningún servicio publica un evento dentro de su transacción. Lo guarda en la tabla `eventos_pendientes`
+de su esquema, en la **misma** transacción que el cambio de estado, y una tarea lo publica después:
+
+- Cada 0,5 s toma hasta 50 filas en orden de `secuencia` con `FOR UPDATE SKIP LOCKED`, las publica con
+  el id de la fila como id del evento y borra las publicadas. Con un lote completo sigue sin esperar.
+- Si una falla, suma un intento y se pospone (1, 2, 4... hasta 60 s) sin frenar a las demás. No se
+  abandona: queda en la tabla hasta que se publique.
+- Si el servicio cae después de publicar y antes de borrar la fila, el evento sale de nuevo con el
+  mismo id. Es la entrega al menos una vez de siempre.
+
+### Eventos fallidos
+
+Un evento que agota sus intentos va a la cola durable quorum `<servicio>.fallidos` con los encabezados
+`x-intentos`, `x-fallido-en` y `x-error`. `x-error` lleva solo el nombre de la clase de la excepción,
+porque su texto podría incluir datos personales. El original se confirma recién cuando esa publicación
+está confirmada; si falla, vuelve a la cola de eventos.
+
+```bash
+docker compose exec reservas python -m mensajeria.fallidos listar reservas
+docker compose exec reservas python -m mensajeria.fallidos reenviar reservas --id <id>   # o sin --id: todos
+docker compose exec reservas python -m mensajeria.fallidos descartar reservas --id <id>  # o --todos
+```
+
+`listar` muestra id, tipo, intentos, error y fecha, nunca `datos`, y deja los mensajes en la cola.
+`reenviar` los devuelve a `<servicio>.eventos` con la cuenta de intentos en cero: conviene hacerlo
+después de corregir la causa. `descartar` los borra para siempre.
 
 ## Acciones
 
@@ -147,8 +176,8 @@ el estado esperado y recién ahí lo cambian. Si el estado ya es otro, otro proc
 resuelven los mensajes repetidos.
 
 No sirve un `UPDATE ... WHERE estado = 'PAGANDO'`: en READ COMMITTED, si la versión visible de la fila
-no cumple el `WHERE`, PostgreSQL no espera el bloqueo y afecta 0 filas, y un pago que llegara antes del
-commit de `pagar` se perdería.
+no cumple el `WHERE`, PostgreSQL no espera el bloqueo y afecta 0 filas, y el mensaje que llegara
+mientras otra transacción tiene la fila sin confirmar se perdería.
 
 La carrera entre pagar y vencer se resuelve con `vence_en`: `pagar` exige que el plazo siga vigente y
 el vencimiento solo toma reservas con el plazo cumplido, saltando con `SKIP LOCKED` las filas ocupadas.
@@ -158,7 +187,7 @@ liberada.
 
 ### Reparación
 
-Si un mensaje agota sus intentos o el broker pierde datos, una reserva podría quedar detenida. Cada
+Si un mensaje termina en fallidos o el broker pierde datos, una reserva podría quedar detenida. Cada
 30 segundos, `reservas` busca las que llevan más de 2 minutos en `PAGANDO`, en `CONFIRMADA` sin que haya
 llegado `entradas.emitidas`, o canceladas sin que haya llegado `cupos.liberados`, y reenvía el paso.
 Repetir es seguro: `pagos` conserva su resultado, `entradas` no emite dos veces, `notificaciones` no
@@ -191,13 +220,11 @@ dos operaciones: apartar dos veces la misma reserva no descuenta de nuevo, y lib
 `liberado` pasa de falso a verdadero. Si la cancelación llega antes que un `apartar_cupos` atrasado,
 deja un apartado ya liberado y sin cantidad, y ese pedido se rechaza.
 
-**Publicar antes del commit.** Cada transición de la saga publica su evento dentro de la transacción.
-Si publicar falla, se revierte y RabbitMQ reintenta. Si la respuesta llega antes del commit, su
-`SELECT ... FOR UPDATE` espera el bloqueo de la fila y luego lee el estado nuevo.
+**Estado y evento en la misma transacción.** Cada transición guarda su evento en el *outbox* (ver
+[Outbox](#outbox)): quedan los dos o ninguno. Nunca se publica directo desde un manejador.
 
-**Códigos estables.** El id de una entrada se deriva de la reserva y su número. Si el commit falla
-después de publicar, la reentrega genera los mismos códigos y el QR que ya salió por correo sigue
-siendo válido.
+**Códigos estables.** El id de una entrada se deriva de la reserva y su número, así que procesar de
+nuevo la confirmación genera los mismos códigos y el QR que ya salió por correo sigue siendo válido.
 
 **El precio lo pone el servidor.** `reservas` calcula el monto con el precio que devuelve `eventos`.
 Los montos son enteros en pesos chilenos.
@@ -218,16 +245,13 @@ origen porque nginx hace de proxy de `/api`.
 
 ## Límites conocidos
 
-- **Sin *outbox*.** Si un servicio cae justo después de publicar y antes del commit, el evento ya
-  salió pero el estado no cambió. Al procesar un mensaje entrante se recupera solo, porque RabbitMQ
-  lo reentrega. En `pagar` no: la reserva sigue pendiente, el resultado del pago se ignora y el cupo
-  se libera al vencer. `pagos` conserva ese resultado, así que un nuevo intento de pagar esa reserva
-  recibe el mismo.
-- **Sin límite de reservas por cliente.** Alguien podría apartar cupos una y otra vez sin pagar;
-  cada reserva se limita a 6 entradas y vence en 10 minutos.
-- **Sin cola de mensajes fallidos.** Al décimo intento, un evento se descarta y solo queda en el log.
-  La reparación recupera el pago, la emisión y la liberación de cupos. Si se descarta `entradas.emitidas`,
-  el correo no se reenvía, pero el cliente ve sus entradas en "Mis entradas".
+- **Tope de reservas por cliente, no de entradas por evento.** Cada cliente puede tener 3 reservas sin
+  pagar, de hasta 6 entradas y 10 minutos de vigencia. Con varias cuentas se podría saltar.
+- **El outbox agrega hasta medio segundo por paso** porque consulta la tabla a intervalos. El orden de
+  publicación no está garantizado si un evento falla y se pospone, o si corren varias instancias.
+- **Los fallidos se revisan a mano.** No hay alerta cuando llega uno: hay que correr `listar` o mirar
+  la cola en el panel de RabbitMQ. La reparación recupera el pago, la emisión y la liberación de cupos;
+  un `entradas.emitidas` fallido deja el correo sin enviar hasta que se reenvíe.
 - **Límite de intentos de login y registro en memoria.** Vale por instancia del gateway y se reinicia
   con ella.
 - **El registro revela qué correos existen.** Responde 409 si el correo ya está; el login sí responde

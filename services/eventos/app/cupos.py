@@ -4,12 +4,13 @@ import uuid
 from datetime import UTC, datetime
 
 from basedatos import Sesiones
+from basedatos.outbox import encolar
 from mensajeria import ErrorDeNegocio
 from pydantic import BaseModel, Field
 from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert
 
-from app.modelos import Apartado, Evento, Sector
+from app.modelos import Apartado, Evento, EventoPendiente, Sector
 
 
 class PedidoDeCupos(BaseModel):
@@ -112,5 +113,6 @@ def registrar_cupos(bus, sesiones: Sesiones) -> None:
                         .values(disponibles=Sector.disponibles + liberado.cantidad)
                     )
             # También en una repetición: la confirmación anterior pudo haberse perdido.
-            await bus.publicar("cupos.liberados", {"reserva_id": str(cancelada.reserva_id)})
+            datos_del_aviso = {"reserva_id": str(cancelada.reserva_id)}
+            encolar(sesion, EventoPendiente, "cupos.liberados", datos_del_aviso)
             await sesion.commit()

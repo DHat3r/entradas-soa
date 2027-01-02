@@ -2,11 +2,12 @@ import uuid
 
 import pytest
 from basedatos import sesiones_de_prueba
+from basedatos.outbox import despachar_pendientes
 from mensajeria import BusDePrueba
 from pydantic import ValidationError
-from sqlalchemy import select
+from sqlalchemy import func, select, update
 
-from app.modelos import Base, Pago
+from app.modelos import Base, EventoPendiente, Pago
 from app.procesador import registrar_procesador
 
 RESERVA = str(uuid.uuid4())
@@ -20,7 +21,10 @@ async def sesiones():
 
 @pytest.fixture
 def bus(sesiones):
-    bus = BusDePrueba("pagos")
+    async def despachar():
+        await despachar_pendientes(bus, sesiones, EventoPendiente)
+
+    bus = BusDePrueba("pagos", al_terminar=despachar)
     registrar_procesador(bus, sesiones)
     return bus
 
@@ -36,6 +40,19 @@ def tipos(bus) -> list[str]:
 async def pagos_guardados(sesiones) -> list[Pago]:
     async with sesiones() as sesion:
         return list(await sesion.scalars(select(Pago)))
+
+
+async def despachar_de_nuevo(bus, sesiones) -> None:
+    """Adelanta el reintento del outbox para no esperar de verdad."""
+    async with sesiones() as sesion:
+        await sesion.execute(update(EventoPendiente).values(proximo_intento_en=func.now()))
+        await sesion.commit()
+    await despachar_pendientes(bus, sesiones, EventoPendiente)
+
+
+async def pendientes(sesiones) -> list[str]:
+    async with sesiones() as sesion:
+        return list(await sesion.scalars(select(EventoPendiente.tipo)))
 
 
 async def test_aprobar_guarda_aprobado_y_publica_pago_aprobado(bus, sesiones):
@@ -77,22 +94,23 @@ async def test_repetido_con_resultado_distinto_conserva_el_resultado_original(bu
     assert tipos(bus) == ["pago.aprobado", "pago.aprobado"]
 
 
-async def test_si_publicar_falla_no_queda_pago_y_al_reintentar_funciona(bus, sesiones):
+async def test_si_publicar_falla_el_pago_queda_y_el_resultado_se_publica_despues(bus, sesiones):
     publicar_real = bus.publicar
 
-    async def publicar_que_falla(tipo, datos):
+    async def publicar_que_falla(tipo, datos, evento_id=None):
         raise ConnectionError("RabbitMQ caído")
 
     bus.publicar = publicar_que_falla
-    with pytest.raises(ConnectionError):
-        await bus.entregar("pago.solicitado", pedido("aprobar"))
-    assert await pagos_guardados(sesiones) == []
-
-    bus.publicar = publicar_real
     await bus.entregar("pago.solicitado", pedido("aprobar"))
 
     assert len(await pagos_guardados(sesiones)) == 1
+    assert await pendientes(sesiones) == ["pago.aprobado"]
+
+    bus.publicar = publicar_real
+    await despachar_de_nuevo(bus, sesiones)
+
     assert tipos(bus) == ["pago.aprobado"]
+    assert await pendientes(sesiones) == []
 
 
 @pytest.mark.parametrize("datos", [pedido(resultado="quizas"), pedido(monto=-1)])

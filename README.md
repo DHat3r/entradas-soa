@@ -109,6 +109,17 @@ La base parte vacía. Para ver el flujo de compra, entra como organizador, crea 
 
 > **Advertencia:** los valores de `.env.example` son solo para desarrollo. Fuera de tu equipo cambia `JWT_SECRET`, `QR_SECRET`, las contraseñas de PostgreSQL y RabbitMQ, y `SEED_PASSWORD`. En local `COOKIE_SECURE` va en `false` porque no hay HTTPS; si el sitio se sirve con HTTPS, déjalo en `true`.
 
+### Eventos fallidos
+
+Un evento que falla 10 veces queda en la cola `<servicio>.fallidos`. Para revisarlo y, una vez corregida la causa, reenviarlo:
+
+```bash
+docker compose exec reservas python -m mensajeria.fallidos listar reservas
+docker compose exec reservas python -m mensajeria.fallidos reenviar reservas --id <id>
+```
+
+También existe `descartar` (con `--id` o `--todos`). El detalle está en [docs/arquitectura.md](docs/arquitectura.md#eventos-fallidos).
+
 RabbitMQ y PostgreSQL guardan sus credenciales en sus volúmenes en el primer arranque. Si cambias esas contraseñas en `.env` después, recrea los volúmenes con `docker compose down -v`, lo que también borra los datos.
 
 ## Tests
@@ -157,20 +168,19 @@ Cantidad de tests por carpeta, contada con `python -m pytest --collect-only -q` 
 
 | Carpeta | Tests |
 |---------|------:|
-| `libs/mensajeria` | 11 |
+| `libs/mensajeria` | 15 |
+| `libs/basedatos` | 6 |
 | `services/auth` | 12 |
 | `services/gateway` | 20 |
 | `services/eventos` | 31 |
-| `services/reservas` | 30 |
+| `services/reservas` | 34 |
 | `services/pagos` | 7 |
-| `services/entradas` | 18 |
+| `services/entradas` | 21 |
 | `services/notificaciones` | 7 |
-| **Subtotal Python** | **136** |
+| **Subtotal Python** | **153** |
 | `e2e` (necesita el stack) | 6 |
 | `frontend` (Vitest) | 35 |
-| **Total** | **177** |
-
-`libs/basedatos` no tiene tests propios.
+| **Total** | **194** |
 
 ## Arquitectura
 
@@ -227,9 +237,10 @@ sequenceDiagram
 - **Saga en vez de transacción distribuida:** entre servicios no hay una transacción común. Cada paso confirma lo suyo, y si algo falla después, un paso compensatorio libera el cupo.
 - **Descuento atómico de cupos:** el `UPDATE` solo descuenta si hay disponibles, así que no se puede vender de más. La prueba e2e lanza 50 compras simultáneas por 10 cupos contra el stack real y comprueba que solo 10 se aprueban.
 - **Idempotencia de mensajes:** RabbitMQ entrega al menos una vez. Cada transición bloquea la fila y comprueba el estado esperado, y la tabla de apartados usa la reserva como clave primaria, así que un mensaje repetido no cambia nada.
-- **`SELECT FOR UPDATE` en vez de un `UPDATE` condicionado:** en READ COMMITTED, un `UPDATE ... WHERE estado = 'PAGANDO'` no espera si la versión visible de la fila no cumple el filtro, y un pago que llegara antes del commit se perdería. Un test lo reproduce.
+- **`SELECT FOR UPDATE` en vez de un `UPDATE` condicionado:** en READ COMMITTED, un `UPDATE ... WHERE estado = 'PAGANDO'` no espera si la versión visible de la fila no cumple el filtro, y un mensaje que llegara mientras otra transacción tiene la fila sin confirmar se perdería. Un test lo reproduce.
 - **Reintentos con espera y reparación:** un fallo pasajero no agota los intentos en milisegundos, y una tarea reenvía los pasos atascados, porque cada consumidor tolera repetirlos.
-- **Publicar antes del commit:** si publicar falla, la transacción se revierte y RabbitMQ reintenta. El límite es que, si el proceso cae entre publicar y confirmar, el evento ya salió y el estado no cambió (no hay *outbox*).
+- **Outbox transaccional:** el evento se guarda en la misma transacción que el cambio de estado y una tarea lo publica después. Si RabbitMQ está caído, la compra queda esperando en la tabla en vez de fallar o quedar a medias.
+- **Cola de mensajes fallidos:** lo que agota sus reintentos se aparta con el tipo de error, sin el texto de la excepción, y se puede reenviar cuando la causa está corregida.
 - **Gateway delgado y permisos en cada servicio:** el gateway valida el JWT y traduce HTTP a mensajes. Cada servicio vuelve a exigir el rol de la acción, así que no depende solo de la puerta.
 - **Cookie `httpOnly` y `SameSite=Strict`:** JavaScript no puede leer la sesión y el navegador no la envía desde otros sitios. La web y la API comparten origen gracias al proxy de nginx.
 - **QR firmado con HMAC:** un código inventado o alterado se rechaza sin consultar la base.
@@ -238,9 +249,9 @@ sequenceDiagram
 
 ## Límites conocidos
 
-- **Sin *outbox*.** Si un servicio cae justo después de publicar y antes del commit, el evento ya salió pero el estado no cambió. Al procesar un mensaje entrante se recupera solo. En `pagar` no: la reserva sigue pendiente y el cupo se libera al vencer.
-- **Sin cola de mensajes fallidos.** Al décimo intento, un evento se descarta y solo queda en el log. La reparación recupera el pago, la emisión y la liberación de cupos, pero el correo no se reenvía: el cliente ve sus entradas en "Mis entradas".
 - **Tope de reservas por cliente, no de entradas por evento.** Cada cliente puede tener 3 reservas sin pagar, de hasta 6 entradas y 10 minutos de vigencia. Con varias cuentas se podría saltar.
+- **El outbox agrega hasta medio segundo por paso** porque consulta la tabla a intervalos. El orden no está garantizado si un evento se pospone o si corren varias instancias.
+- **Los fallidos se revisan a mano.** No hay alerta cuando llega uno.
 - **Límite de intentos de login y registro en memoria.** Vale por instancia del gateway y se reinicia con ella.
 - **El registro revela qué correos existen.** Responde 409 si el correo ya está.
 - **Pago simulado.** No hay pasarela real ni reembolsos.
@@ -248,8 +259,7 @@ sequenceDiagram
 
 ## Qué mejoraría con más tiempo
 
-- *Outbox* para publicar eventos sin perderlos si el servicio cae.
-- Cola de mensajes fallidos, para no perder los que agotan sus reintentos.
+- Alertas cuando llega un evento a fallidos.
 - Una base de datos por servicio.
 - Asignar cada validador a sus eventos.
 - Escáner de QR con cámara en la puerta.

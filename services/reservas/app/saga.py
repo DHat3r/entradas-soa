@@ -1,9 +1,10 @@
 """Coordinación de la compra. Los estados y eventos están en docs/arquitectura.md.
 
-Regla de esta saga: cada transición bloquea la fila, comprueba el estado esperado y publica su
-evento ANTES del commit.
-- Si publicar falla, la transacción se revierte y RabbitMQ reintenta el mensaje entrante.
-- Si la respuesta llega antes del commit, SELECT FOR UPDATE espera y luego lee el estado nuevo.
+Regla de esta saga: cada transición bloquea la fila, comprueba el estado esperado y guarda su
+evento en la MISMA transacción (outbox). Una tarea lo publica después del commit.
+- El cambio de estado y el aviso quedan los dos o ninguno: si RabbitMQ está caído, el evento
+  espera en la tabla.
+- Si otra transacción tiene la fila, SELECT FOR UPDATE espera y luego lee el estado nuevo.
   Un UPDATE ... WHERE estado = 'PAGANDO' no serviría: en READ COMMITTED, si la versión visible
   de la fila no cumple el WHERE, no espera el bloqueo y afecta 0 filas (hay un test de esto).
 - Si el mensaje entrante está repetido, el estado ya no es el esperado y no se hace nada.
@@ -17,12 +18,13 @@ from datetime import UTC, datetime, timedelta
 from typing import Literal
 
 from basedatos import Sesiones
+from basedatos.outbox import encolar
 from mensajeria import ErrorDeNegocio, SinRespuesta, exigir_rol
 from pydantic import BaseModel, Field
 from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.modelos import Reserva
+from app.modelos import EventoPendiente, Reserva
 
 PLAZO_DE_PAGO = timedelta(minutes=10)
 TIEMPO_PARA_APARTAR_SEGUNDOS = 3.0  # Menos que los 5 s que espera el gateway.
@@ -67,11 +69,13 @@ def a_dict(reserva: Reserva) -> dict:
     }
 
 
-async def _cancelacion(bus, reserva: Reserva, motivo: str) -> None:
+def _cancelacion(sesion: AsyncSession, reserva: Reserva, motivo: str) -> None:
     # Queda pendiente hasta que eventos confirme: si el mensaje se pierde, la reparación lo reenvía.
     reserva.liberacion_pendiente = True
     reserva.transicion_en = datetime.now(UTC)
-    await bus.publicar(
+    encolar(
+        sesion,
+        EventoPendiente,
         "reserva.cancelada",
         {"reserva_id": str(reserva.id), "sector_id": str(reserva.sector_id), "motivo": motivo},
     )
@@ -89,8 +93,10 @@ async def _transicion(sesion: AsyncSession, reserva_id, desde: str, hacia: str, 
     return reserva
 
 
-async def _publicar_confirmacion(bus, reserva: Reserva) -> None:
-    await bus.publicar(
+def _encolar_confirmacion(sesion: AsyncSession, reserva: Reserva) -> None:
+    encolar(
+        sesion,
+        EventoPendiente,
         "reserva.confirmada",
         {
             "reserva_id": str(reserva.id),
@@ -106,8 +112,10 @@ async def _publicar_confirmacion(bus, reserva: Reserva) -> None:
     )
 
 
-async def _publicar_solicitud_de_pago(bus, reserva: Reserva) -> None:
-    await bus.publicar(
+def _encolar_solicitud_de_pago(sesion: AsyncSession, reserva: Reserva) -> None:
+    encolar(
+        sesion,
+        EventoPendiente,
         "pago.solicitado",
         {
             "reserva_id": str(reserva.id),
@@ -117,7 +125,7 @@ async def _publicar_solicitud_de_pago(bus, reserva: Reserva) -> None:
     )
 
 
-async def vencer_reservas(bus, sesiones: Sesiones) -> int:
+async def vencer_reservas(sesiones: Sesiones) -> int:
     """Libera las reservas cuyo plazo pasó. Devuelve cuántas venció."""
     async with sesiones() as sesion:
         # SKIP LOCKED: si otra transacción tiene la fila (por ejemplo, un pago), no la espera.
@@ -136,15 +144,15 @@ async def vencer_reservas(bus, sesiones: Sesiones) -> int:
             # Una reserva CREADA vencida significa que el servicio cayó mientras apartaba.
             sin_apartar = reserva.estado == "CREADA"
             reserva.estado = "CANCELADA" if sin_apartar else "VENCIDA"
-            await _cancelacion(bus, reserva, "error" if sin_apartar else "vencida")
+            _cancelacion(sesion, reserva, "error" if sin_apartar else "vencida")
         await sesion.commit()
     return len(vencidas)
 
 
-async def reparar_reservas(bus, sesiones: Sesiones) -> int:
+async def reparar_reservas(sesiones: Sesiones) -> int:
     """Reenvía los pasos atascados. Devuelve cuántos reenvió.
 
-    Si un mensaje agota sus intentos, se descarta y la reserva quedaría detenida. Repetir es
+    Si un mensaje agota sus intentos pasa a fallidos y la reserva quedaría detenida. Repetir es
     seguro: pagos conserva su resultado, entradas no emite dos veces, notificaciones no reenvía
     el correo y eventos no libera dos veces.
     """
@@ -168,29 +176,29 @@ async def reparar_reservas(bus, sesiones: Sesiones) -> int:
         for reserva in atascadas:
             log.warning("Reenviando paso atascado de la reserva %s", reserva.id)
             if reserva.liberacion_pendiente:
-                await _cancelacion(bus, reserva, "reintento")
+                _cancelacion(sesion, reserva, "reintento")
             elif reserva.estado == "PAGANDO":
-                await _publicar_solicitud_de_pago(bus, reserva)
+                _encolar_solicitud_de_pago(sesion, reserva)
             else:
-                await _publicar_confirmacion(bus, reserva)
+                _encolar_confirmacion(sesion, reserva)
             reserva.transicion_en = ahora
         await sesion.commit()
     return len(atascadas)
 
 
-async def tarea_de_reparacion(bus, sesiones: Sesiones) -> None:
+async def tarea_de_reparacion(sesiones: Sesiones) -> None:
     while True:
         try:
-            await reparar_reservas(bus, sesiones)
+            await reparar_reservas(sesiones)
         except Exception:
             log.exception("Error al reparar reservas")
         await asyncio.sleep(INTERVALO_REPARACION_SEGUNDOS)
 
 
-async def tarea_de_vencimiento(bus, sesiones: Sesiones) -> None:
+async def tarea_de_vencimiento(sesiones: Sesiones) -> None:
     while True:
         try:
-            await vencer_reservas(bus, sesiones)
+            await vencer_reservas(sesiones)
         except Exception:
             # Se reintenta en la siguiente vuelta: un fallo puntual no debe detener la tarea.
             log.exception("Error al vencer reservas")
@@ -262,7 +270,7 @@ def registrar_saga(bus, sesiones: Sesiones) -> None:
                 # interno no se sabe si alcanzó a confirmar, así que se compensa.
                 cancelada = await _transicion(sesion, reserva.id, "CREADA", "CANCELADA")
                 if cancelada and incierto:
-                    await _cancelacion(bus, cancelada, "error")
+                    _cancelacion(sesion, cancelada, "error")
                 await sesion.commit()
             if incierto:
                 raise ErrorDeNegocio("no_disponible", NO_SE_PUDO_APARTAR) from error
@@ -272,7 +280,7 @@ def registrar_saga(bus, sesiones: Sesiones) -> None:
             async with sesiones() as sesion:
                 cancelada = await _transicion(sesion, reserva.id, "CREADA", "CANCELADA")
                 if cancelada:
-                    await _cancelacion(bus, cancelada, "error")
+                    _cancelacion(sesion, cancelada, "error")
                 await sesion.commit()
             raise ErrorDeNegocio("no_disponible", NO_SE_PUDO_APARTAR) from error
 
@@ -322,7 +330,7 @@ def registrar_saga(bus, sesiones: Sesiones) -> None:
                 if actual is None or actual.cliente_id != cliente_id:
                     raise ErrorDeNegocio("no_encontrado", "Reserva no encontrada")
                 raise ErrorDeNegocio("conflicto", "Esta reserva ya no se puede pagar")
-            await _publicar_solicitud_de_pago(bus, reserva)
+            _encolar_solicitud_de_pago(sesion, reserva)
             await sesion.commit()
         return a_dict(reserva)
 
@@ -362,7 +370,7 @@ def registrar_saga(bus, sesiones: Sesiones) -> None:
                 transicion_en=datetime.now(UTC),
             )
             if reserva:
-                await _publicar_confirmacion(bus, reserva)
+                _encolar_confirmacion(sesion, reserva)
             await sesion.commit()
 
     @bus.al_recibir("cupos.liberados")
@@ -393,5 +401,5 @@ def registrar_saga(bus, sesiones: Sesiones) -> None:
         async with sesiones() as sesion:
             reserva = await _transicion(sesion, resultado.reserva_id, "PAGANDO", "RECHAZADA")
             if reserva:
-                await _cancelacion(bus, reserva, "rechazada")
+                _cancelacion(sesion, reserva, "rechazada")
             await sesion.commit()
